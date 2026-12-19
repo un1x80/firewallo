@@ -70,6 +70,7 @@ check "niente log di stato con DEBUG=no" hasnt 'ACCEPT state' "$W/default/rules"
 check "log di stato con DEBUG=yes" grep -q 'ACCEPT state' "$W/debug/rules"
 check "DNS non valido: avviso" grep -q 'Invalid DNS address bad.dns' "$W/baddns/out"
 check "DNS non valido: SSH dalla LAN resta aperto" loaded baddns
+check "il limite DNS vale per i log, non per le richieste" bash -c "grep -qE 'ip daddr 8.8.8.8 udp dport 53 counter.*accept' '$W/default/rules' && ! grep 'limit rate' '$W/default/rules' | grep -q accept"
 check "nessuna regola accetta dalla porta 53 dei DNS" bash -c "! grep -v 127.0.0.1 '$W/default/rules' | grep -E 'sport (53|domain) '"
 if [ $IPT_OK = yes ]; then
     echo "== Regole iptables"
