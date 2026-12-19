@@ -19,14 +19,28 @@
         dest: "/var/ansible/firewallo/backup/"
         flat: yes
 
-    - name: Scaricare la directory remota /etc/firewallo in locale
-      synchronize:
-        mode: pull
-        src: /etc/firewallo/
-        dest: /var/ansible/firewallo/repo_bck/
-      #delegate_to: 10.81.81.200
+    # Si usa il backup appena scaricato invece di rsync (synchronize): rsync apre una sua
+    # connessione SSH e, se in Semaphore l'accesso è con password, resta bloccato ad aspettarla
+    - name: Creare la directory locale del repository
+      ansible.builtin.file:
+        path: /var/ansible/firewallo/repo_bck
+        state: directory
+      delegate_to: localhost
+      become: false
 
-      
+    - name: Estrarre la configurazione scaricata nel repository locale
+      ansible.builtin.command:
+        argv:
+          - tar
+          - -xzf
+          - "/var/ansible/firewallo/backup/{{ backup_file | basename }}"
+          - -C
+          - /var/ansible/firewallo/repo_bck
+          - --strip-components=2  # toglie etc/firewallo dai percorsi
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
 - name: Esegui operazioni Git sulla macchina locale
   hosts: localhost
   tasks:
