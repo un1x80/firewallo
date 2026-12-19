@@ -46,7 +46,11 @@ parse_port_range() {
             return 1
         fi
     elif [[ "$port_range" =~ ^([0-9]+):([0-9]+)$ ]]; then
-        echo "$port_range" | sed 's/:/-/' # Trasforma "100:200" in "100-200"
+        if [ "$IPT" != "" ] ; then
+            echo "$port_range"
+        else
+            echo "${port_range/:/-}" # nftables vuole "100-200"
+        fi
     else
         echo "$port_range"
     fi
@@ -75,7 +79,7 @@ translate_action() {
 if [ "$#" -ne 8 ]; then
     echo "Errore: numero di argomenti non corretto."
     echo "Uso: $0 <chain> <srcaddr/mask> <tcp|udp> <sport|range|any> <dstaddr/mask> <dport|range|any> <ACCEPT|DROP|REJECT> <comment>"
-    exit 0  # Esce solo dal controllo ma non termina la shell
+    exit 1
 fi
 
 # Assegna gli argomenti a variabili
@@ -91,21 +95,46 @@ COMMENT="$8"
 # Verifica che la catena sia valida
 if [[ ! " ${valid_chains[@]} " =~ " ${CHAIN_SELECTED} " ]]; then
     echo "Errore: catena '$CHAIN_SELECTED' non valida. Le catene valide sono: ${valid_chains[*]}"
-    exit 0  # Esce solo dal controllo ma non termina la shell
+    exit 1
 fi
 
 # Validazione indirizzi IP CIDR
 if ! validate_ip_cidr "$SRC_ADDR"; then
     echo "Errore: indirizzo IP sorgente '$SRC_ADDR' non valido."
+    exit 1
 fi
 
 if ! validate_ip_cidr "$DST_ADDR"; then
     echo "Errore: indirizzo IP destinazione '$DST_ADDR' non valido."
+    exit 1
 fi
 
 # Verifica del protocollo
 if [[ "$PROTOCOL" != "tcp" && "$PROTOCOL" != "udp" ]]; then
     echo "Errore: protocollo '$PROTOCOL' non valido. Deve essere 'tcp' o 'udp'."
+    exit 1
+fi
+
+# Validazione delle porte: numero, intervallo min:max oppure any
+validate_port() {
+    local min max
+    [ "$1" = "any" ] && return 0
+    [[ "$1" =~ ^[0-9]{1,5}(:[0-9]{1,5})?$ ]] || return 1
+    min=$((10#${1%%:*})) ; max=$((10#${1##*:}))
+    (( min >= 1 && max <= 65535 && min <= max ))
+}
+for port in "$SRC_PORT" "$DST_PORT" ; do
+    if ! validate_port "$port" ; then
+        echo "Errore: porta '$port' non valida. Utilizzare un numero, min:max oppure any."
+        exit 1
+    fi
+done
+
+# Il commento finisce in un comando eseguito da root: solo lettere, numeri e _
+COMMENT=$(echo "$COMMENT" | tr -s ' ' '_')
+if [[ ! "$COMMENT" =~ ^[a-zA-Z0-9_]+$ ]]; then
+    echo "Errore: commento '$COMMENT' non valido. Utilizzare solo lettere, numeri, spazi e _."
+    exit 1
 fi
 
 # Converte sport e dport
@@ -115,7 +144,7 @@ DST_PORT_OPTION=$(parse_port_range "$DST_PORT")
 # Traduci l'azione per nftables
 nft_action=$(translate_action "$ACTION")
 if [ $? -ne 0 ]; then
-    exit 0  # Esce solo dal controllo ma non termina la shell
+    exit 1
 fi
 
 if [ "$IPT" != "" ]; then
@@ -125,12 +154,17 @@ echo "Regola iptables:"
 echo "$iptables_cmd" 
 #echo "$iptables_cmd" | cat - /etc/firewallo/filter/$CHAIN_SELECTED > temp && mv temp /etc/firewallo/filter/$CHAIN_SELECTED
 
+# applicare le regole ho scoperto eval :-)
+# si salva solo se il firewall ha accettato la regola
+if ! eval "$iptables_cmd" ; then
+    echo "Errore: regola rifiutata, non salvata. Firewallo è avviato?"
+    exit 1
+fi
+
 echo  "
 #COMMENT:$COMMENT
 $iptables_cmd" >> /etc/firewallo/filter/$CHAIN_SELECTED
 
-# applicare le regole ho scoperto eval :-)
-eval "$iptables_cmd"
 
 
 elif [ "$NFT" != "" ] ; then
@@ -142,10 +176,18 @@ echo "$nft_cmd"
 #echo "$nft_cmd" | cat - /etc/firewallo/filter/$CHAIN_SELECTED > temp && mv temp /etc/firewallo/filter/$CHAIN_SELECTED
 
 #così lo ficca infondo
+# applicare le regole ho scoperto eval :-)
+# si salva solo se il firewall ha accettato la regola
+if ! eval "$nft_cmd" ; then
+    echo "Errore: regola rifiutata, non salvata. Firewallo è avviato?"
+    exit 1
+fi
+
 echo  "
 #COMMENT:$COMMENT
 $nft_cmd" >> /etc/firewallo/filter/$CHAIN_SELECTED
 
-# applicare le regole ho scoperto eval :-)
-eval "$nft_cmd"
+else
+    echo "Errore: nessun backend impostato in firewallo.conf"
+    exit 1
 fi

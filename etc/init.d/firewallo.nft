@@ -106,7 +106,7 @@ fi
 
 
 echo "Flushing policies and setting up new policies for chains...... "
-#Replica della struttura classica di ipatbles 
+#Replica della struttura classica di iptables 
 $NFT "flush ruleset"
 $NFT "add table ip filter"
 $NFT "add chain ip filter INPUT { type filter hook input priority 0; policy drop; }"
@@ -142,9 +142,15 @@ fi
 
 ############################
 $NFT "add rule ip filter dpi ip protocol tcp queue num 0 bypass "
+if [ "$DEBUG" = "yes" ] ; then 
 $NFT "add rule ip filter stato ct state related,established 									log prefix \"ACCEPT state related-established:\"	counter accept"
 $NFT "add rule ip filter stato ct state related 												log prefix \"ACCEPT state related :\"          	counter accept"
 $NFT "add rule ip filter stato ct state established 											log prefix \"ACCEPT state established:\" 		counter accept"
+else
+$NFT "add rule ip filter stato ct state related,established 									counter accept"
+$NFT "add rule ip filter stato ct state related 												counter accept"
+$NFT "add rule ip filter stato ct state established 											counter accept"
+fi
 
 $NFT "add rule ip filter tcp_flags tcp flags fin,psh,urg / fin,syn,rst,psh,ack,urg 				log prefix \"DROP PortScanX-mas:\" 			counter drop "
 $NFT "add rule ip filter tcp_flags tcp flags fin,syn,rst,ack,urg / fin,syn,rst,psh,ack,urg 		log prefix \"DROP PortScanX-mas:\" 			counter drop"
@@ -162,8 +168,8 @@ $NFT "add rule ip filter dnserv ip saddr $LO  tcp sport 53										log prefix \
 
 for dns in $DNS1 $DNS2 $DNS3 $DNS4; do
     if ! [[ $dns =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "Error: Invalid DNS address $dns"
-        exit 1
+        #Salto il DNS errato: uscire qui lascerebbe le policy in DROP senza regole di accesso
+        echo "Error: Invalid DNS address $dns (skipped)" >&2
 	else
 		        add_dns_rules_nft $dns
 	fi
@@ -176,11 +182,6 @@ $NFT "add rule ip filter dnserv ip saddr $i tcp dport 53 log prefix \"ACCEPT dns
 $NFT "add rule ip filter dnserv ip daddr $i tcp dport 53 log prefix \"ACCEPT dnserv rootsrv $i :\" 		counter accept"
 $NFT "add rule ip filter dnserv ip saddr $i udp dport 53 log prefix \"ACCEPT dnserv rootsrv $i :\" 		counter accept"
 $NFT "add rule ip filter dnserv ip daddr $i udp dport 53 log prefix \"ACCEPT dnserv rootsrv $i :\" 		counter accept"
-
-$NFT "add rule ip filter dnserv ip saddr $i tcp sport 53 log prefix \"ACCEPT dnserv rootsrv $i :\" 		counter accept"
-$NFT "add rule ip filter dnserv ip daddr $i tcp sport 53 log prefix \"ACCEPT dnserv rootsrv $i :\" 		counter accept"
-$NFT "add rule ip filter dnserv ip saddr $i udp sport 53 log prefix \"ACCEPT dnserv rootsrv $i :\" 		counter accept"
-$NFT "add rule ip filter dnserv ip daddr $i udp sport 53 log prefix \"ACCEPT dnserv rootsrv $i :\" 		counter accept"
 done
 
 #####################
@@ -325,7 +326,17 @@ dmz2wan dmz2dmz dmz2lan dmz2vpns dmz2fw          \
 fw2wan fw2dmz fw2lan fw2vpns fw2fw               \
 vpns2wan vpns2dmz vpns2lan vpns2vpns vpns2fw     ";
 
+
+
+
 for CAT0 in $CHAINS0 ; do
+WARNING=$(cat  $DIRCONF/filter/$CAT0 | grep "add rule ip filter"| sed 's/ log prefix.*//'| grep -v  "$CAT0")
+if [ "$WARNING" != "" ] ; then 
+    color_text "orange" "
+	WARNING : There is a rule in  $DIRCONF/filter/$CAT0 configuration files that does not match the $CAT0 chain:
+    $WARNING
+    ">&2
+fi
 /bin/bash $DIRBIN/filter/set.filter "$DIRCONF/filter/$CAT0" "$DIRCONF/firewallo.conf" "$CAT0"
 done
 ###LOG DROP BY POLICY
@@ -383,7 +394,7 @@ case "$1" in
 				#Scrivo qualche appunto xchè non lo uso frequentemente.
 				#>(...) è una process substitution che crea un processo secondario.
 				#tee /tmp/.check_error copia l'output di errore nel file /tmp/.check_error.
-				#>&2 assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
+				#2> > assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
 				#questo per avere l'errore dentro status.log a terminale e anche su .check_error per il red_cross_check.
 	start "" > $LOGF 2> >(tee /tmp/.check_error >&1)
 	if [ "$?" = "0" ] ; then
@@ -403,7 +414,7 @@ case "$1" in
 				#Scrivo qualche appunto xchè non lo uso frequentemente.
 				#>(...) è una process substitution che crea un processo secondario.
 				#tee /tmp/.check_error copia l'output di errore nel file /tmp/.check_error.
-				#>&2 assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
+				#2> > assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
 				#questo per avere l'errore dentro status.log a terminale e anche su .check_error per il red_cross_check.
 	stop "" > $LOGF 2> >(tee /tmp/.check_error >&1)
 	if [ "$?" = "0" ] ; then

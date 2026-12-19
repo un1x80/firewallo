@@ -17,7 +17,9 @@
 #set.filter
 CATENA=$3
 printf "\n$CATENA..."
+#$1 file di conf della catena ex. /etc/firewallo/filter/lan2wan
 source $1
+#$2 file di conf generale /etc/firewallo.conf
 source $2
 
 

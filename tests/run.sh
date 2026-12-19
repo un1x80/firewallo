@@ -1,0 +1,138 @@
+#!/bin/bash
+# Test locali di Firewallo: non servono root né server e il firewall del PC non viene toccato.
+# Le regole si caricano in reti isolate (unshare), gli aggiornamenti .deb in directory temporanee.
+# uso: tests/run.sh    (KEEP=1 conserva i file temporanei)
+export PATH="$PATH:/usr/sbin:/sbin" LC_ALL=C
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+W=$(mktemp -d)
+if [ "$KEEP" = "1" ]; then echo "File temporanei: $W"; else trap 'rm -rf "$W"' EXIT; fi
+FAILED=0
+
+ok()   { echo "  OK      $1"; }
+ko()   { echo "  ERRORE  $1"; FAILED=1; }
+check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else ko "$d"; fi; }
+hasnt() { [ -f "$2" ] && ! grep -q -- "$1" "$2"; }
+
+for c in unshare nft dpkg dpkg-deb md5sum; do
+    command -v $c >/dev/null || { echo "ERRORE: manca il comando $c"; exit 1; }
+done
+unshare -rn true || { echo "ERRORE: qui non si possono creare reti isolate (unshare -rn)"; exit 1; }
+
+echo "== Sintassi"
+for f in "$REPO"/etc/init.d/* "$REPO"/usr/sbin/firewallo "$REPO"/usr/share/doc/firewallo/build.sh \
+         "$REPO"/usr/local/firewallo/lib/* "$REPO"/usr/local/firewallo/bin/*/* "$REPO"/usr/local/firewallo/ansible/*.sh; do
+    [ -f "$f" ] && { bash -n "$f" 2>"$W/syntax" || { ko "${f#"$REPO"/}"; cat "$W/syntax"; }; }
+done
+[ $FAILED = 0 ] && ok "script bash"
+
+# ---------- Caricamento regole ----------
+# Copia i file e ne riscrive i percorsi, così non si usano /etc/firewallo e /usr/local/firewallo del PC
+prepare() {
+    local d=$W/$1
+    mkdir -p "$d"; cp -r "$REPO/etc" "$REPO/usr" "$d/"
+    grep -rlIE '/etc/firewallo|/usr/local/firewallo|/tmp/\.check_error' "$d" | xargs sed -i \
+        -e "s|/usr/local/firewallo|$d/usr/local/firewallo|g" -e "s|/etc/firewallo|$d/etc/firewallo|g" -e "s|/tmp/\.check_error|$d/check_error|g"
+}
+set_conf() { sed -i "s|^$2=.*|$2=\"$3\"|" "$W/$1/etc/firewallo/firewallo.conf"; }
+use_iptables() { sed -i '/^#\?\(IPT\|NFT\)=/d' "$W/$1/etc/firewallo/firewallo.conf"; echo 'IPT="/sbin/iptables"' >> "$W/$1/etc/firewallo/firewallo.conf"; }
+load() { # caso backend
+    local d=$W/$1 dump="nft list ruleset"
+    [ "$2" = iptables ] && dump="iptables-save"
+    timeout 120 unshare -rn bash -c "cd '$d'; bash etc/init.d/firewallo.$2 start > out 2>&1; $dump > rules 2> dump_err; [ ! -f after.sh ] || bash after.sh; $dump > rules_after 2>/dev/null"
+}
+
+prepare default; prepare debug; set_conf debug DEBUG yes
+prepare baddns; set_conf baddns DNS2 bad.dns
+P='usr/local/firewallo/ansible/filter_parser.sh'
+cat > "$W/default/after.sh" <<A
+bash $P lan2fw 10.0.0.0/8 tcp any 10.1.1.1/32 8000:8010 ACCEPT "regola di prova" > p_ok 2>&1; echo \$? > p_ok.rc
+bash $P lan2fw 999.0.0.1 tcp any 10.1.1.1/32 80 ACCEPT x > p_ip 2>&1; echo \$? > p_ip.rc
+bash $P lan2fw 10.0.0.1 tcp any 10.1.1.1/32 80 ACCEPT 'x;touch INIETTATO' > p_inj 2>&1; echo \$? > p_inj.rc
+bash $P lan2fw 10.0.0.1 tcp any > p_args 2>&1; echo \$? > p_args.rc
+A
+load default nft & load debug nft & load baddns nft &
+IPT_OK=no
+if command -v iptables >/dev/null; then
+    IPT_OK=yes
+    prepare ipt; use_iptables ipt; set_conf ipt DNS2 bad.dns
+    load ipt iptables &
+fi
+wait
+
+loaded() { # caso: policy DROP e SSH dalla LAN presenti
+    local r=$W/$1/rules
+    { grep -q 'hook input .*policy drop' "$r" || grep -q '^:INPUT DROP' "$r"; } && grep -q 'ACCEPTED tcp 22 lan2fw' "$r"
+}
+echo "== Regole nftables"
+check "configurazione predefinita caricata" loaded default
+check "nessun errore all'avvio" hasnt 'configuration errors' "$W/default/out"
+check "niente log di stato con DEBUG=no" hasnt 'ACCEPT state' "$W/default/rules"
+check "log di stato con DEBUG=yes" grep -q 'ACCEPT state' "$W/debug/rules"
+check "DNS non valido: avviso" grep -q 'Invalid DNS address bad.dns' "$W/baddns/out"
+check "DNS non valido: SSH dalla LAN resta aperto" loaded baddns
+check "nessuna regola accetta dalla porta 53 dei DNS" bash -c "! grep -v 127.0.0.1 '$W/default/rules' | grep -E 'sport (53|domain) '"
+if [ $IPT_OK = yes ]; then
+    echo "== Regole iptables"
+    check "caricate anche con un DNS non valido" loaded ipt
+    check "nessuna regola accetta dalla porta 53 dei DNS" bash -c "[ -s '$W/ipt/rules' ] && ! grep -E -- '--sport 53 ' '$W/ipt/rules'"
+else
+    echo "== Regole iptables: SALTATE (iptables non installato)"
+fi
+
+echo "== Aggiunta regole (filter_parser.sh)"
+is() { [ "$(cat "$W/default/$1.rc" 2>/dev/null)" = "$2" ]; }
+check "regola valida applicata" bash -c "grep -q 'dport 8000-8010.*regola_di_prova' '$W/default/rules_after'"
+check "regola valida salvata, uscita 0" bash -c "[ \$(cat '$W/default/p_ok.rc') = 0 ] && grep -q regola_di_prova '$W/default/etc/firewallo/filter/lan2fw'"
+check "IP non valido: errore" is p_ip 1
+check "commento pericoloso: errore" bash -c "[ \$(cat '$W/default/p_inj.rc') = 1 ] && [ ! -e '$W/default/INIETTATO' ]"
+check "argomenti mancanti: errore" is p_args 1
+
+# ---------- Aggiornamento .deb ----------
+echo "== Aggiornamento .deb"
+VERS=$(. "$REPO/usr/local/firewallo/lib/version"; echo "$VERS")
+build() { # sorgente nome
+    mkdir -p "$W/deb_$2"; timeout 60 bash "$1/usr/share/doc/firewallo/build.sh" batch "$W/deb_$2" > "$W/deb_$2/log" 2>&1 </dev/null && mv "$W/deb_$2"/*.deb "$W/$2.deb"
+}
+tree() { mkdir -p "$W/src_$1"; cp -r "$REPO/etc" "$REPO/usr" "$W/src_$1/"; }
+# vecchia: VERS ancora in firewallo.conf e valori predefiniti diversi; prev: cambia solo il programma
+tree vecchia; tree prev
+for t in vecchia prev; do echo 'VERS="0.1"' > "$W/src_$t/usr/local/firewallo/lib/version"; done
+sed -i '1a VERS="0.1"' "$W/src_vecchia/etc/firewallo/firewallo.conf"
+echo "# vecchia versione" >> "$W/src_vecchia/usr/local/firewallo/ansible/postinst/suricata.yaml"
+build "$REPO" nuova & build "$W/src_vecchia" vecchia & build "$W/src_prev" prev & wait
+if [ ! -f "$W/nuova.deb" ] || [ ! -f "$W/vecchia.deb" ] || [ ! -f "$W/prev.deb" ]; then
+    ko "creazione pacchetti"; cat "$W"/deb_*/log
+else
+    ok "creazione pacchetti"
+    # pacchetto come lo creava il vecchio firew-install.yml: senza conffiles
+    dpkg-deb -R "$W/vecchia.deb" "$W/raw" && rm "$W/raw/DEBIAN/conffiles" && dpkg-deb --root-owner-group --build "$W/raw" "$W/senza.deb" >/dev/null
+
+    inst() { # root pacchetto [opzioni dpkg]
+        local r=$1 p=$2; shift 2
+        unshare -r dpkg --root="$r" --log=/dev/null --force-depends --force-script-chrootless "$@" -i "$p" </dev/null >> "$r.log" 2>&1
+    }
+    upgrade() { # caso vecchio_pacchetto [opzioni dpkg]
+        local r=$W/root_$1 c=$W/root_$1/etc/firewallo p=$2; shift 2
+        mkdir -p "$r/var/lib/dpkg/updates" "$r/var/lib/dpkg/info"; touch "$r/var/lib/dpkg/status"
+        inst "$r" "$W/$p.deb" || return
+        sed -i 's/^LANIF=.*/LANIF="MIA_LAN"/' "$c/firewallo.conf"
+        echo '#MIA_REGOLA' >> "$c/filter/lan2wan"; echo '#MIO_NAT' >> "$c/nat/firewallo.nat"
+        [ -f "$r.mod_yaml" ] && echo '# MIO_YAML' >> "$r/etc/suricata/suricata.yaml"
+        (cd "$c" && md5sum firewallo.conf filter/lan2wan nat/firewallo.nat) > "$r.md5"
+        inst "$r" "$W/nuova.deb" "$@"; echo $? > "$r.rc"
+    }
+    KEEP_CONF="--force-confdef --force-confold"
+    touch "$W/root_vecchia.mod_yaml"
+    upgrade vecchia vecchia $KEEP_CONF & upgrade senza senza $KEEP_CONF & upgrade prev prev & wait
+    kept() { [ "$(cat "$W/root_$1.rc")" = 0 ] && (cd "$W/root_$1/etc/firewallo" && md5sum -c "$W/root_$1.md5"); }
+    check "da versione vecchia: configurazioni intatte" kept vecchia
+    check "da pacchetto del vecchio Ansible: configurazioni intatte" kept senza
+    check "cambia solo il programma: nessuna domanda" kept prev
+    check "il programma è quello nuovo ($VERS)" grep -q "\"$VERS\"" "$W/root_vecchia/usr/local/firewallo/lib/version"
+    check "suricata.yaml modificato: conservato" grep -q MIO_YAML "$W/root_vecchia/etc/suricata/suricata.yaml"
+    check "suricata.yaml non modificato: aggiornato" cmp "$W/root_senza/etc/suricata/suricata.yaml" "$REPO/usr/local/firewallo/ansible/postinst/suricata.yaml"
+    [ $FAILED = 0 ] || tail -n 15 "$W"/root_*.log
+fi
+
+echo
+if [ $FAILED = 0 ]; then echo "RISULTATO: OK"; else echo "RISULTATO: ERRORE"; exit 1; fi

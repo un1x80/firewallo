@@ -24,6 +24,9 @@
         mode: '0755'
         state: directory
 
+    - name: Ricaricare il firewall con la configurazione ripristinata
+      ansible.builtin.include_tasks: tasks/reload_firewall.yml
+
     - name: Avviso del ripristino del backup avvenuto correttamente.
       ansible.builtin.debug:
         msg: "Il ripristino del backup {{ firewallo_bck }} è avvenuto correttamente."

@@ -1,0 +1,73 @@
+---
+# Avvia Firewallo con rete di sicurezza: se le nuove regole chiudono fuori Ansible,
+# dopo rollback_seconds il server rimette da solo le regole precedenti.
+- name: Leggere il backend impostato in firewallo.conf
+  ansible.builtin.shell:
+    cmd: |
+      . /etc/firewallo/firewallo.conf
+      if [ -n "$NFT" ]; then echo nft; elif [ -n "$IPT" ]; then echo iptables; else exit 1; fi
+    executable: /bin/bash
+  register: fw_backend
+  changed_when: false
+
+- name: Salvare le regole attuali
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      umask 077
+      mkdir -p /var/lib/firewallo
+      if [ "{{ fw_backend.stdout }}" = nft ]; then
+        { echo "flush ruleset"; nft list ruleset; } > /var/lib/firewallo/rollback.rules
+      else
+        iptables-save > /var/lib/firewallo/rollback.rules
+      fi
+    executable: /bin/bash
+  changed_when: false
+
+- name: Fermare un eventuale ripristino automatico precedente
+  ansible.builtin.command: systemctl stop firewallo-rollback.timer
+  failed_when: false
+  changed_when: false
+
+- name: Programmare il ripristino automatico delle regole
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --collect
+      - --unit=firewallo-rollback
+      - "--on-active={{ rollback_seconds | default(180) }}"
+      - /bin/sh
+      - -c
+      - "{{ 'nft -f' if fw_backend.stdout == 'nft' else 'iptables-restore' }} /var/lib/firewallo/rollback.rules"
+  changed_when: true
+
+- name: Avviare Firewallo
+  ansible.builtin.command: "/etc/init.d/firewallo.{{ fw_backend.stdout }} start"
+  register: fw_start
+  changed_when: true
+  failed_when: fw_start.rc != 0 or 'configuration errors' in fw_start.stdout
+
+- name: Verificare che le regole siano caricate
+  ansible.builtin.shell:
+    cmd: |
+      set -eo pipefail
+      if [ "{{ fw_backend.stdout }}" = nft ]; then
+        nft list chain ip filter INPUT | grep "policy drop"
+        nft list chain ip filter INPUT | grep "jump lan2fw"
+      else
+        iptables -S INPUT | grep -- "-P INPUT DROP"
+        iptables -S INPUT | grep -- "-j lan2fw"
+      fi
+    executable: /bin/bash
+  changed_when: false
+
+- name: Chiudere la connessione SSH per provarne una nuova
+  ansible.builtin.meta: reset_connection
+
+- name: Verificare che SSH risponda ancora
+  ansible.builtin.wait_for_connection:
+    timeout: 60
+
+- name: Tutto bene, annullare il ripristino automatico
+  ansible.builtin.command: systemctl stop firewallo-rollback.timer
+  changed_when: false

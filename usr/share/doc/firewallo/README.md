@@ -51,6 +51,24 @@ chmod +x build.sh ; ./build.sh git <main|test>
 
 ---
 
+## 🧪 Test and upgrade
+
+```bash
+tests/run.sh                                  # local tests: no root, the PC firewall is not touched
+usr/share/doc/firewallo/build.sh batch /tmp   # only build the .deb, no prompts
+```
+
+Upgrade keeping your configuration:
+
+```bash
+apt install -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" ./package.deb
+```
+
+Install on the test firewall with Semaphore: push to the `test` branch, then run the deploy template
+(`usr/local/firewallo/ansible/firew-install.yml`). Customized files in `/etc/firewallo` are kept.
+
+---
+
 ## 💣 Uninstall
 
 ```bash

@@ -17,6 +17,9 @@
 #wiz.lib
 DIRCONF="/etc/firewallo"
 source $DIRCONF/firewallo.conf
+#Dopo la conf: una vecchia conf può contenere ancora VERS
+[ -f /usr/local/firewallo/lib/version ] && source /usr/local/firewallo/lib/version
+
 color_text() {
     local color="$1"
     local text="$2"
@@ -31,6 +34,7 @@ color_text() {
         magenta) color_code="35" ;;
         cyan) color_code="36" ;;
         white) color_code="37" ;;
+        orange) color_code="38;5;202" ;;
         *) color_code="37" ;; # Default to white if color not found
     esac
 

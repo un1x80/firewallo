@@ -1,16 +1,24 @@
 ---
+# Esempio:
+#   ansible-playbook -i inventory.ini filter_add_rule.yml -e '{"chain":"lan2fw","srcaddr":"10.0.0.0/24",
+#     "protocol":"tcp","sport":"any","dstaddr":"10.0.0.1/32","dport":"443","action":"ACCEPT","comment":"web"}'
 - name: Configura firewall utilizzando il parser
   hosts: firewallo
   become: true  # Esegue i comandi con privilegi di root
   tasks:
 
-    - name: Verifica se lo script firewall_parser.sh esiste
-      stat:
-        path: /usr/local/firewallo/ansible/filter_parser.sh
-      register: firewall_script_stat
-
+    # argv passa ogni valore come un solo argomento, anche se contiene spazi.
+    # "action" è un nome riservato in Ansible: si legge da vars.
     - name: Esegui il parser per inserire una regola firewall
-      command: >
-        /usr/local/firewallo/ansible/filter_parser.sh {{ chain }} {{ srcaddr }} {{ protocol }} {{ sport }} {{ dstaddr }} {{ dport }} {{ action }} {{ comment }}
-      args:
-        chdir: /usr/local/bin
+      ansible.builtin.command:
+        argv:
+          - /usr/local/firewallo/ansible/filter_parser.sh
+          - "{{ chain }}"
+          - "{{ srcaddr }}"
+          - "{{ protocol }}"
+          - "{{ sport | string }}"
+          - "{{ dstaddr }}"
+          - "{{ dport | string }}"
+          - "{{ rule_action | default(lookup('ansible.builtin.vars', 'action')) }}"
+          - "{{ comment }}"
+      changed_when: true

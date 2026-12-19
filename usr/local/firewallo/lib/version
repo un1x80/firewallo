@@ -1,0 +1,2 @@
+#Versione del programma: cambiare solo qui ad ogni rilascio (non sta in firewallo.conf, che è dell'utente)
+VERS="24.9.1.11"

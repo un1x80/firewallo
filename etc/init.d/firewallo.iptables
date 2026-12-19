@@ -176,8 +176,8 @@ done
 
 for dns in $DNS1 $DNS2 $DNS3 $DNS4; do
     if ! [[ $dns =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "Error: Invalid DNS address $dns"
-        exit 1
+        #Salto il DNS errato: uscire qui lascerebbe le policy in DROP senza regole di accesso
+        echo "Error: Invalid DNS address $dns (skipped)" >&2
 	else
 		        add_dns_rules_ipt $dns
 	fi
@@ -191,10 +191,6 @@ iptables -A dnserv -p tcp -s $i --dport 53 -j ACCEPT
 iptables -A dnserv -p tcp -d $i --dport 53 -j ACCEPT
 iptables -A dnserv -p udp -s $i --dport 53 -j ACCEPT
 iptables -A dnserv -p udp -d $i --dport 53 -j ACCEPT
-iptables -A dnserv -p tcp -s $i --sport 53 -j ACCEPT
-iptables -A dnserv -p tcp -d $i --sport 53 -j ACCEPT
-iptables -A dnserv -p udp -s $i --sport 53 -j ACCEPT
-iptables -A dnserv -p udp -d $i --sport 53 -j ACCEPT
 done
 
 #####################
@@ -409,7 +405,7 @@ case "$1" in
 				#Scrivo quache appunto xchè non lo uso frequentemente.
 				#>(...) è una process substitution che crea un processo secondario.
 				#tee /tmp/.check_error copia l'output di errore nel file /tmp/.check_error.
-				#>&2 assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
+				#2> > assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
 				#questo per avere l'errore dentro status.log a terminale e anche su .check_error per il red_cross_check.
 	start "" > $LOGF 2> >(tee /tmp/.check_error >&1)
 	if [ "$?" = "0" ] ; then
@@ -429,7 +425,7 @@ case "$1" in
 				#Scrivo qualche appunto xchè non lo uso frequentemente.
 				#>(...) è una process substitution che crea un processo secondario.
 				#tee /tmp/.check_error copia l'output di errore nel file /tmp/.check_error.
-				#>&2 assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
+				#2> > assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
 				#questo per avere l'errore dentro status.log a terminale e anche su .check_error per il red_cross_check.
 	stop "" > $LOGF 2> >(tee /tmp/.check_error >&1)
 	if [ "$?" = "0" ] ; then

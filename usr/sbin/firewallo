@@ -211,6 +211,13 @@ elif [ "$NFT" != ""  ] ; then
 fi
 }
 
+#Scrive in firewallo.conf il backend scelto, togliendo le righe IPT/NFT esistenti (anche commentate)
+set_backend () {
+	sed -i -E '/^[[:space:]]*#?[[:space:]]*(IPT|NFT)=/d' "$DIRCONF/firewallo.conf"
+	sed -i '$a\' "$DIRCONF/firewallo.conf" #garantisce l'a capo finale
+	echo "$1=\"$2\"" >> "$DIRCONF/firewallo.conf"
+}
+
 #Funzione di switch del backend nft/iptables
 nftiptables () {
 echo "$SELECT_IPT_OR_NFT"
@@ -221,9 +228,7 @@ select opt1 in $MENU1 ; do
         export IPT=""; #Svuoto IPT
 		export NFT="/usr/sbin/nft" #Setto NFT
         /etc/init.d/firewallo.iptables reset # Elimino tutte le regole
-		sed -i 's/IPT=\"\/sbin\/iptables\"//g'  $DIRCONF/firewallo.conf #vuoto iptables in firewallo.conf
-		sed -i 's/NFT=\"\/usr\/sbin\/nft\"//g'  $DIRCONF/firewallo.conf #vuoto anche nft 
-		printf 'NFT=\"/usr/sbin/nft\"' >> $DIRCONF/firewallo.conf #risetto nft
+		set_backend NFT /usr/sbin/nft #Aggiorno firewallo.conf
 		update-alternatives --set iptables /usr/sbin/iptables-nft
 		systemctl enable nftables.service
         echo "Press Any key to continue ...."
@@ -233,9 +238,7 @@ select opt1 in $MENU1 ; do
         export NFT=""; #Svuoto NFT
 		export IPT="/sbin/iptables" #Setto iptables
         /etc/init.d/firewallo.nft reset # Elimino tutte le regole
-		sed -i 's/IPT=\"\/sbin\/iptables\"//g'  $DIRCONF/firewallo.conf #Vuoto iptables e anche nft
-		sed -i 's/NFT=\"\/usr\/sbin\/nft\"//g'  $DIRCONF/firewallo.conf #
-        printf 'IPT=\"/sbin/iptables\"' >> $DIRCONF/firewallo.conf #Setto iptables
+		set_backend IPT /sbin/iptables #Aggiorno firewallo.conf
 		update-alternatives --set iptables /usr/sbin/iptables-legacy
 		systemctl disable nftables.service
 		systemctl enable  iptables-restore.service
@@ -484,8 +487,8 @@ restore_conf() {
         return 1
     fi
 
-    # Estrae il file di backup sovrascrivendo la directory /etc/firewallo
-    sudo tar -xzf "$file_selezionato" -C /etc
+    # Estrae il backup sovrascrivendo /etc/firewallo (nel tar i percorsi iniziano con etc/firewallo)
+    sudo tar -xzf "$file_selezionato" -C /
 
     # Verifica se il comando tar ha avuto successo
     if [[ $? -eq 0 ]]; then
