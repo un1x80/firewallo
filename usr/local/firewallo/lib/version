@@ -1,2 +1,3 @@
 #Versione del programma: cambiare solo qui ad ogni rilascio (non sta in firewallo.conf, che è dell'utente)
-VERS="24.9.1.11"
+#Deploy di prova: 24.9.1.11~test1, ~test2, ... Debian li considera precedenti alla 24.9.1.11 definitiva
+VERS="24.9.1.11~test1"
