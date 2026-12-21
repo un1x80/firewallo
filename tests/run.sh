@@ -50,11 +50,35 @@ bash $P lan2fw 999.0.0.1 tcp any 10.1.1.1/32 80 ACCEPT x > p_ip 2>&1; echo \$? >
 bash $P lan2fw 10.0.0.1 tcp any 10.1.1.1/32 80 ACCEPT 'x;touch INIETTATO' > p_inj 2>&1; echo \$? > p_inj.rc
 bash $P lan2fw 10.0.0.1 tcp any > p_args 2>&1; echo \$? > p_args.rc
 A
-load default nft & load debug nft & load baddns nft &
+# vars: regole scritte a mano con le variabili di firewallo.conf, poi salvataggio per il boot
+prepare vars
+printf '\n$NFT "add rule ip filter lan2fw ip saddr 10.9.9.9 tcp dport 443 counter accept comment \\"ESPLICITA\\""\n' >> "$W/vars/etc/firewallo/filter/lan2fw"
+cat >> "$W/vars/etc/firewallo/nat/firewallo.nat" <<'N'
+$NFT add rule ip nat POSTROUTING oifname "$WANIF_1" ip saddr 10.1.1.0/24 counter masquerade comment \"CON_NFT\"
+nft add rule ip nat POSTROUTING oifname "$VPNIF_1" ip saddr 10.2.2.0/24 counter masquerade comment \"CON_VPNIF\"
+for r in $LANRANGE; do nft add rule ip nat POSTROUTING oifname "$WANIF_1" ip saddr $r counter masquerade comment \"CON_LANRANGE\"; done
+N
+# regola DPI come la scrive magic_dpi.sh
+printf '\nnft "insert rule ip filter FORWARD ip saddr 10.0.0.0/8 ip daddr 10.1.1.1/32 tcp sport 1-65535 tcp dport 80 counter jump dpi comment \\"DPI_WEB\\""\n' >> "$W/vars/etc/firewallo/filter/dpi"
+save_after() { # caso backend: salva, poi ferma il firewall e prova a salvare di nuovo
+    cat > "$W/$1/after.sh" <<A
+systemctl() { :; }
+. usr/local/firewallo/lib/firewallo.lib
+NFT_SAVED=\$PWD/saved IPT_SAVED=\$PWD/saved IPT_UNIT=\$PWD/unit
+save_rules > save_ok 2>&1; echo \$? > save_ok.rc
+cp saved saved_running
+bash etc/init.d/firewallo.$2 stop > /dev/null 2>&1
+save_rules > save_stop 2>&1; echo \$? > save_stop.rc
+A
+}
+save_after vars nft
+load default nft & load debug nft & load baddns nft & load vars nft &
 IPT_OK=no
 if command -v iptables >/dev/null; then
     IPT_OK=yes
     prepare ipt; use_iptables ipt; set_conf ipt DNS2 bad.dns
+    printf '\n$IPT -A lan2fw -s 10.9.9.9 -p tcp --dport 443 -m comment --comment ESPLICITA -j ACCEPT\n' >> "$W/ipt/etc/firewallo/filter/lan2fw"
+    save_after ipt iptables
     load ipt iptables &
 fi
 wait
@@ -72,10 +96,30 @@ check "DNS non valido: avviso" grep -q 'Invalid DNS address bad.dns' "$W/baddns/
 check "DNS non valido: SSH dalla LAN resta aperto" loaded baddns
 check "il limite DNS vale per i log, non per le richieste" bash -c "grep -qE 'ip daddr 8.8.8.8 udp dport 53 counter.*accept' '$W/default/rules' && ! grep 'limit rate' '$W/default/rules' | grep -q accept"
 check "nessuna regola accetta dalla porta 53 dei DNS" bash -c "! grep -v 127.0.0.1 '$W/default/rules' | grep -E 'sport (53|domain) '"
+echo "== Regole scritte a mano"
+check "filter: regola con \$NFT caricata" grep -q 'comment "ESPLICITA"' "$W/vars/rules"
+check "nat: regola con \$NFT caricata" grep -q 'comment "CON_NFT"' "$W/vars/rules"
+check "nat: \$VPNIF_1 valorizzata" grep -q 'oifname "tun0" .*CON_VPNIF' "$W/vars/rules"
+check "nat: \$LANRANGE valorizzata" bash -c "[ \$(grep -c 'CON_LANRANGE' '$W/vars/rules') = 2 ]"
+check "nessun errore all'avvio" hasnt 'configuration errors' "$W/vars/out"
+echo "== DPI (Suricata)"
+check "la regola del wizard porta a dpi" bash -c "grep -q 'jump dpi comment \"DPI_WEB\"' '$W/vars/rules'"
+check "dpi segna e torna alle regole di zona, senza coda" bash -c "c=\$(awk '/chain dpi \{/{f=1} f{print} f&&/^\t}/{exit}' '$W/vars/rules'); echo \"\$c\" | grep -q 'meta mark set .* return' && ! echo \"\$c\" | grep -q queue"
+check "la coda è dopo FORWARD (priority 10) e solo per i segnati" bash -c "c=\$(awk '/chain dpi_queue \{/{f=1} f{print} f&&/^\t}/{exit}' '$W/vars/rules'); echo \"\$c\" | grep -q 'hook forward priority filter + 10' && echo \"\$c\" | grep -q 'meta mark & 0x40000000 == 0x40000000 .*queue'"
+saved_ok() { # caso testo_atteso
+    [ "$(cat "$W/$1/save_ok.rc")" = 0 ] && grep -q -- "$2" "$W/$1/saved" &&
+    [ "$(cat "$W/$1/save_stop.rc")" = 1 ] && cmp -s "$W/$1/saved" "$W/$1/saved_running"
+}
+echo "== Salvataggio per il boot (save_rules)"
+check "nftables: il file inizia con flush ruleset" bash -c "[ \"\$(sed -n 2p '$W/vars/saved')\" = 'flush ruleset' ]"
+check "nftables: regole attive salvate, file intatto dopo lo stop" saved_ok vars 'comment "ESPLICITA"'
 if [ $IPT_OK = yes ]; then
     echo "== Regole iptables"
     check "caricate anche con un DNS non valido" loaded ipt
     check "nessuna regola accetta dalla porta 53 dei DNS" bash -c "[ -s '$W/ipt/rules' ] && ! grep -E -- '--sport 53 ' '$W/ipt/rules'"
+    check "filter: regola con \$IPT caricata" grep -q 'ESPLICITA' "$W/ipt/rules"
+    check "save_rules: salvate, file intatto dopo lo stop" saved_ok ipt 'ESPLICITA'
+    check "save_rules: servizio di avvio scritto" grep -q 'iptables-restore < /etc/iptables/rules.v4' "$W/ipt/unit"
 else
     echo "== Regole iptables: SALTATE (iptables non installato)"
 fi

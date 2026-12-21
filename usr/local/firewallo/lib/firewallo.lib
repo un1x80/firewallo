@@ -116,3 +116,115 @@ CHECK_START_IPT=$(ps ax | grep [f]irewallo.iptables)
    	fi
 fi
 }
+
+#Regole senza contatori e commenti, per confrontare quelle attive con quelle salvate
+rules_normalize () {
+sed -E -e '/^[[:space:]]*(#|flush ruleset[[:space:]]*$|$)/d' \
+       -e 's/counter packets [0-9]+ bytes [0-9]+/counter/g' \
+       -e 's/ expires [0-9dhms]+//g' \
+       -e 's/^(:[^ ]+ [^ ]+) \[[0-9]+:[0-9]+\]$/\1/'
+}
+
+#Dice se le regole attive sono quelle che "saveconf" fa caricare al boot.
+#Ritorna 0 se c'è da salvare, 1 se no. NFT_SAVED e IPT_SAVED servono ai test.
+save_status () {
+local saved service running pending=1
+if [ "$NFT" != "" ] ; then
+	saved=${NFT_SAVED:-/etc/nftables.conf} ; service=nftables.service
+	running=$($NFT list ruleset 2>/dev/null | rules_normalize)
+	#Dopo stop/reset INPUT resta con policy accept: il firewall è aperto, non va salvato
+	$NFT list chain ip filter INPUT 2>/dev/null | grep -q 'policy drop' || running=""
+elif [ "$IPT" != "" ] ; then
+	saved=${IPT_SAVED:-/etc/iptables/rules.v4} ; service=iptables-restore.service
+	running=$(${IPT}-save 2>/dev/null | rules_normalize)
+	$IPT -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP' || running=""
+else
+	return 1
+fi
+
+if [ "$running" = "" ] ; then
+	color_text "yellow" "${SAVE_FW_STOPPED:-Firewall fermo (tutto aperto): al boot si caricano le regole salvate.}"
+elif [ ! -s "$saved" ] ; then
+	color_text "red" "${SAVE_NEVER:-Regole mai salvate: al boot non si carica nulla. Usa saveconf.}"
+	pending=0
+elif [ "$running" != "$(rules_normalize < "$saved")" ] ; then
+	color_text "red" "${SAVE_PENDING:-Modifiche non salvate: al boot tornano le regole del} $(date -r "$saved" '+%d/%m/%Y %H:%M'). ${SAVE_USE_SAVECONF:-Usa saveconf.}"
+	pending=0
+else
+	color_text "green" "${SAVE_OK:-Regole salvate: uguali a quelle attive.}"
+fi
+
+if [ -s "$saved" ] && ! systemctl is-enabled --quiet "$service" 2>/dev/null ; then
+	color_text "red" "$service ${SAVE_BOOT_OFF:-è disattivato: al boot le regole salvate non si caricano. Usa saveconf.}"
+	pending=0
+fi
+
+#oif/iif cercano l'interfaccia per indice: se al boot non c'è ancora (ppp0, wg0, tun0...) nft scarta tutto il file
+if [ "$NFT" != "" ] && [ -s "$saved" ] ; then
+	local ifs
+	ifs=$(grep -oE '(^|[[:space:]])(oif|iif) "?[^ "]+"?' "$saved" | awk '{print $2}' | sort -u | tr -d '"' | tr '\n' ' ')
+	local fix="$SAVE_IFINDEX_FIX"
+	[ "$fix" != "" ] || fix="se l'interfaccia non esiste ancora al boot, nft non carica nessuna regola. Usa oifname/iifname e salva."
+	[ "$ifs" != "" ] && color_text "red" "${SAVE_IFINDEX:-Regole con oif/iif su} $ifs- $fix"
+fi
+return $pending
+}
+
+#Esegue un file di configurazione (nat, mangle, dpi) con firewallo.conf già caricato:
+#così dentro valgono $NFT, $IPT, $LANRANGE, $DMZRANGE... oltre a WANIF_x, LANIF_x, DMZIF_x, VPNIF_x
+run_conf () {
+/bin/bash -c 'source "$1" ; source "$2"' firewallo "$DIRCONF/firewallo.conf" "$1"
+}
+
+#Salva le regole attive come regole di avvio (nftables.service o iptables-restore.service).
+#Rifiuta se il firewall non è avviato. La usano il menù (saveconf) e Ansible.
+#NFT_SAVED, IPT_SAVED e IPT_UNIT servono ai test.
+save_rules () {
+local saved tmp
+if [ "$NFT" != "" ] ; then
+	saved=${NFT_SAVED:-/etc/nftables.conf}
+	if ! $NFT list chain ip filter INPUT 2>/dev/null | grep -q 'policy drop' ; then
+		color_text "red" "${SAVE_NOT_RUNNING:-ERRORE: firewall non avviato, regole non salvate.}" ; return 1
+	fi
+	tmp=$(mktemp "$saved.XXXXXX") || return 1
+	{ echo "#!/usr/sbin/nft -f" ; echo "flush ruleset" ; $NFT list ruleset ; } > "$tmp"
+	if ! $NFT -c -f "$tmp" ; then #Salvo solo se nft lo rilegge
+		rm -f "$tmp"
+		color_text "red" "${SAVE_FAILED:-ERRORE: nft non riesce a rileggere le regole, $saved non è stato cambiato.}" ; return 1
+	fi
+	chmod 755 "$tmp" && mv "$tmp" "$saved" || return 1
+	systemctl disable iptables-restore.service 2>/dev/null
+	systemctl enable nftables.service || return 1
+elif [ "$IPT" != "" ] ; then
+	saved=${IPT_SAVED:-/etc/iptables/rules.v4}
+	if ! $IPT -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP' ; then
+		color_text "red" "${SAVE_NOT_RUNNING:-ERRORE: firewall non avviato, regole non salvate.}" ; return 1
+	fi
+	mkdir -p "$(dirname "$saved")" || return 1
+	tmp=$(mktemp "$saved.XXXXXX") || return 1
+	${IPT}-save > "$tmp"
+	if ! ${IPT}-restore --test < "$tmp" ; then
+		rm -f "$tmp"
+		color_text "red" "${SAVE_FAILED:-ERRORE: iptables non riesce a rileggere le regole, $saved non è stato cambiato.}" ; return 1
+	fi
+	chmod 644 "$tmp" && mv "$tmp" "$saved" || return 1
+	echo '[Unit]
+Description=Restore iptables rules
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c "/sbin/iptables-restore < /etc/iptables/rules.v4"
+#ExecStartPost=/bin/bash -c "/sbin/ip6tables-restore < /etc/iptables/rules.v6"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target' > "${IPT_UNIT:-/etc/systemd/system/iptables-restore.service}"
+	systemctl daemon-reload
+	systemctl disable nftables.service 2>/dev/null
+	systemctl enable iptables-restore.service || return 1
+else
+	return 1
+fi
+color_text "green" "${SAVE_DONE:-Regole salvate in} $saved"
+}

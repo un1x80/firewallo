@@ -71,6 +71,15 @@ done
 echo "LANIF TOT: $index 
 _______________________"
 
+index=0
+for i in $VPNIF ; do
+    ((index++))
+	export  VPNIF_$index="$i"
+	echo "VPNIF_$index=$i"
+done
+echo "VPNIF TOT: $index
+_______________________"
+
 echo "Interface Attributions:"
 echo "LANIF = ${LANIF[@]}"
 echo "WANIF = ${WANIF[@]}"
@@ -132,16 +141,24 @@ done
 /bin/bash $DIRBIN/nat/set.nat
 
 #Setup rules in nat and mangle tables
-/bin/bash $DIRCONF/mangle/firewallo.mangle
-/bin/bash $DIRCONF/nat/firewallo.nat
+run_conf $DIRCONF/mangle/firewallo.mangle
+run_conf $DIRCONF/nat/firewallo.nat
 
 #Setup dpi suricata rules
 if [ "$NFT" != "" ] ; then
-/bin/bash $DIRCONF/filter/dpi
+run_conf $DIRCONF/filter/dpi
 fi
 
 ############################
-$NFT "add rule ip filter dpi ip protocol tcp queue num 0 bypass "
+#DPI: le regole del wizard (in FORWARD: jump dpi) segnano il pacchetto e tornano indietro, così passa
+#comunque dalle catene di zona. A Suricata arriva solo quello che il firewall ha accettato: dpi_queue
+#è agganciata a forward dopo FORWARD (priority 10) e manda in coda i pacchetti segnati, togliendo il segno.
+#Prima la coda era in dpi: con Suricata in modalità accept il pacchetto era accettato lì,
+#senza passare dalle regole di zona.
+DPI_MARK="0x40000000" ; DPI_UNMARK="0xbfffffff"
+$NFT "add rule ip filter dpi ip protocol tcp meta mark set meta mark or $DPI_MARK return"
+$NFT "add chain ip filter dpi_queue { type filter hook forward priority 10; policy accept; }"
+$NFT "add rule ip filter dpi_queue meta mark and $DPI_MARK == $DPI_MARK meta mark set meta mark and $DPI_UNMARK counter queue num 0 bypass"
 if [ "$DEBUG" = "yes" ] ; then 
 $NFT "add rule ip filter stato ct state related,established 									log prefix \"ACCEPT state related-established:\"	counter accept"
 $NFT "add rule ip filter stato ct state related 												log prefix \"ACCEPT state related :\"          	counter accept"

@@ -110,7 +110,7 @@ while true; do
     fi
 done
 
-# Aggiungi la regola con nftables per inserire il traffico nella queue 0
+# Regola nftables: il traffico scelto va alla catena dpi, che lo segna; se il firewall lo accetta, dpi_queue lo passa a Suricata (queue 0)
 if [ "$NFT" != "" ]; then
     # Adatta le porte per nftables
     SRC_PORT_OPTION_NFT=$(parse_port_range_nft "$SRC_PORT")

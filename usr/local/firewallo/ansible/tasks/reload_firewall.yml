@@ -71,3 +71,10 @@
 - name: Tutto bene, annullare il ripristino automatico
   ansible.builtin.command: systemctl stop firewallo-rollback.timer
   changed_when: false
+
+# Senza questo al riavvio tornerebbero le regole salvate l'ultima volta
+- name: Salvare le regole per il riavvio
+  ansible.builtin.shell:
+    cmd: . /usr/local/firewallo/lib/firewallo.lib && save_rules
+    executable: /bin/bash
+  changed_when: true

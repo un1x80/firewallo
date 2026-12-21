@@ -71,6 +71,15 @@ done
 echo "LANIF TOT: $index 
 _______________________"
 
+index=0
+for i in $VPNIF ; do
+    ((index++))
+	export  VPNIF_$index="$i"
+	echo "VPNIF_$index=$i"
+done
+echo "VPNIF TOT: $index
+_______________________"
+
 echo "Interface Attributions:"
 echo "LANIF = ${LANIF[@]}"
 echo "WANIF = ${WANIF[@]}"
@@ -140,8 +149,8 @@ done
 /bin/bash $DIRBIN/nat/set.nat
 
 #Setup rules in nat and mangle tables
-/bin/bash $DIRCONF/mangle/firewallo.mangle
-/bin/bash $DIRCONF/nat/firewallo.nat
+run_conf $DIRCONF/mangle/firewallo.mangle
+run_conf $DIRCONF/nat/firewallo.nat
 
 ############################
 

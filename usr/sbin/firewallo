@@ -176,39 +176,13 @@ main
 saveconf () {
 restart #Mi assicuro che il firewall sia startato se no che regole salvo.
 if [ "$IPT" != "" ] ; then
-	echo "$SAVECONF_IPT_NFT" 
-	echo '
-[Unit]
-Description=Restore iptables rules
-After=network.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash -c "/sbin/iptables-restore < /etc/iptables/rules.v4"
-#ExecStartPost=/bin/bash -c "/sbin/ip6tables-restore < /etc/iptables/rules.v6"
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-'> /etc/systemd/system/iptables-restore.service #Ok metto su systemd il restore di iptables
-	systemctl daemon-reload
-	systemctl disable nftables.service
-	systemctl enable  iptables-restore.service
-	        if  [ ! -e /etc/iptables ]  ; then #Controllo che /etc/iptables ci sia 
-            mkdir /etc/iptables/
-            fi 
-    iptables-save > /etc/iptables/rules.v4
-	chmod 644 /etc/iptables/rules.v4
-	echo "Press Any key to continue ...."
-    read OK
-elif [ "$NFT" != ""  ] ; then
-	    echo "Save Conf to /etc/nftables.conf and enable nftables at startup."
-	    systemctl disable iptables-restore.service
-	    systemctl enable nftables.service
-	    nft list ruleset > /etc/nftables.conf
-		echo "Press Any key to continue ...."
-		read OK
+	echo "$SAVECONF_IPT_NFT"
+elif [ "$NFT" != "" ] ; then
+	echo "Save Conf to /etc/nftables.conf and enable nftables at startup."
 fi
+save_rules
+echo "Press Any key to continue ...."
+read OK
 }
 
 #Scrive in firewallo.conf il backend scelto, togliendo le righe IPT/NFT esistenti (anche commentate)
@@ -507,6 +481,7 @@ restore_conf() {
 main () {
 banner_show 
 echo "EDITOR: $EDITOR --- MENU MAIN ---"
+save_status
 if [[ "$NFT" = "" && "$IPT" = "" ]] ;then
 	echo "INTERNAL ERROR: You must set Backend select iptables o nftables"
 fi
@@ -553,6 +528,10 @@ select opt in $MENU ; do
     elif [ "$opt" = "restore_conf" ] ; then
 		restore_conf ; main 
 	elif [ "$opt" = "exit" ] ; then
+        if save_status > /dev/null ; then #Avviso prima di uscire se c'è da salvare
+            read -r -p "${SAVE_EXIT_CONFIRM:-Modifiche non salvate: uscire lo stesso? [s/N] }" ANS
+            case "$ANS" in [sSyY]*) ;; *) main ;; esac
+        fi
         echo ByeZzZ.
 		exit
 	fi

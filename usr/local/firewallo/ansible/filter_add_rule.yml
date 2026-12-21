@@ -22,3 +22,10 @@
           - "{{ rule_action | default(lookup('ansible.builtin.vars', 'action')) }}"
           - "{{ comment }}"
       changed_when: true
+
+    # La regola è già attiva: va salvata anche per il riavvio
+    - name: Salvare le regole per il riavvio
+      ansible.builtin.shell:
+        cmd: . /usr/local/firewallo/lib/firewallo.lib && save_rules
+        executable: /bin/bash
+      changed_when: true
