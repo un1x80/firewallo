@@ -218,7 +218,7 @@ fi
 
 # File delle regole del wizard: Suricata non parte se manca
 mkdir -p "$R/etc/suricata/rules"
-[ -e "$R/etc/suricata/rules/block.rules" ] || echo "# Regole di firewallo (menu networkdpi -> Protocol block)" > "$R/etc/suricata/rules/block.rules"
+[ -e "$R/etc/suricata/rules/block.rules" ] || echo "# Regole di firewallo (menu networkdpi-experimental -> Protocol block)" > "$R/etc/suricata/rules/block.rules"
 
 if [ "$R" != "" ]; then exit 0; fi
 

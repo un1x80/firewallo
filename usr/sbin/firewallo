@@ -292,6 +292,7 @@ function show_menu {
     echo "======================================"
     echo "  Network Deep Packet Inspection      "
     echo "======================================"
+    color_text "yellow" "${DPI_EXPERIMENTAL:-EXPERIMENTAL}"
     echo "1) Protocol block (Suricata rules)"
     echo "2) Network dpi Filter (traffic sent to Suricata)"
     echo "3) Network dpi rules: list and remove"
@@ -515,7 +516,7 @@ if [[ "$NFT" = "" && "$IPT" = "" ]] ;then
 fi
 
 #Opzioni del menu
-MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi status rulesview saveconf nft-iptables logs export_conf restore_conf exit"
+MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf nft-iptables logs export_conf restore_conf exit"
 select opt in $MENU ; do 
 	if [ "$opt" = "networking" ] ; then
 		networking ;  main
@@ -549,7 +550,7 @@ select opt in $MENU ; do
         nftiptables ; main
 	elif [ "$opt" = "logs" ] ; then
         logs ; main
-	elif [ "$opt" = "networkdpi" ] ; then
+	elif [ "$opt" = "networkdpi-experimental" ] ; then
 		show_netdpi ; main
     elif [ "$opt" = "export_conf" ] ; then
 		export_conf ; main 

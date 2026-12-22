@@ -51,6 +51,7 @@ show_status () {
     echo "---------------------------------------------"
     color_text "yellow" "${DPI_SURICATA_TITLE:-Blocchi di Suricata (DPI)}"
     echo "---------------------------------------------"
+    color_text "yellow" "${DPI_EXPERIMENTAL:-EXPERIMENTAL}"
     local blocked
     blocked=$(suricata_blocked)
     if [ "$blocked" != "" ] ; then

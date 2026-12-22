@@ -396,6 +396,6 @@ n=$($NFT list chain ip filter FORWARD 2>/dev/null | grep -c 'jump dpi')
 if ! systemctl is-active --quiet suricata 2>/dev/null ; then
 	color_text "red" "${DPI_SURICATA_DOWN:-DPI: Suricata è fermo, il traffico delle regole DPI passa senza controllo:} $n"
 elif [ "$(grep -cE '^[[:space:]]*(drop|reject|alert|pass)' "$DPI_RULES" 2>/dev/null)" = "0" ] ; then
-	color_text "yellow" "${DPI_NO_RULES:-DPI: Suricata non ha regole di blocco (networkdpi -> Protocol block).}"
+	color_text "yellow" "${DPI_NO_RULES:-DPI: Suricata non ha regole di blocco (networkdpi-experimental -> Protocol block).}"
 fi
 }

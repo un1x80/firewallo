@@ -20,7 +20,7 @@ The release notes on GitHub are taken from here.
   `filter/*`, `nat/firewallo.nat`, `mangle/firewallo.mangle` and `filter/dpi`. Before they were empty and those
   rules failed to load. **Rules that used them were skipped until now and will be loaded after the upgrade:
   check them first** with `grep -rn '\$NFT\|\$IPT\|VPNIF_\|RANGE' /etc/firewallo`.
-- DPI (Suricata) reworked: until now it never blocked anything. Tested with Suricata 6.0 and 7.0 (`tests/dpi.sh`).
+- DPI (Suricata) reworked and marked **experimental** (menu `networkdpi-experimental`): until now it never blocked anything. Tested with Suricata 6.0 and 7.0 (`tests/dpi.sh`).
   - Suricata only saw the client-to-server half of each connection, so it could not read the site name.
     Now the whole connection is marked (`ct mark`) and both directions go to Suricata.
   - With Suricata in `accept` mode, traffic sent to DPI skipped the zone rules. Now Suricata only receives

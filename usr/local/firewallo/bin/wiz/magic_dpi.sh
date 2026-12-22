@@ -35,6 +35,7 @@ while true; do
     echo "--------------------------------------------------"
     echo "---Network Dpi Rules-Send Traffic on DPI Engine---"
     echo "--------------------------------------------------"
+    color_text "yellow" "${DPI_EXPERIMENTAL:-EXPERIMENTAL}"
 
     read -e -p "$SOURCE_ADDR_PROMPT" SRC_ADDR
     if validate_ip_mask "$SRC_ADDR"; then

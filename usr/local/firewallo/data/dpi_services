@@ -1,4 +1,4 @@
-# Servizi bloccabili dal wizard Suricata (menu networkdpi -> Protocol block).
+# Servizi bloccabili dal wizard Suricata (menu networkdpi-experimental -> Protocol block).
 # Formato: Nome|domini separati da spazio   oppure   Nome|@protocollo
 #  - dominio: blocca il dominio e tutti i suoi sottodomini, letto nel nome del sito (SNI TLS e Host HTTP).
 #    "facebook.com" blocca www.facebook.com, non notfacebook.com.
