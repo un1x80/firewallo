@@ -24,6 +24,12 @@ The release notes on GitHub are taken from here.
   Now Suricata only receives traffic the firewall has already accepted, so it can still block but can no longer
   let through what the firewall blocks. Suricata no longer sees (or alerts on) blocked traffic.
   Existing DPI rules keep working unchanged.
+- Configuration check: the menu and `start` now warn about problems in `firewallo.conf` without stopping the
+  firewall: interfaces that do not exist (`ppp`/`tun`/`wg` ones only as "not present now"), an interface in more
+  than one zone, malformed `LANRANGE`/`DMZRANGE`, a missing `nft`/`iptables` program, the obsolete `VERS=` line
+  and `.dpkg-dist` files left by an upgrade. A typo in an interface name used to go unnoticed.
+  **A fresh install with the example interfaces (`eth0`, `tun1`, `ipsec0`...) will show warnings until
+  `firewallo.conf` is adapted.**
 
 ### 24.9.1.11~test1 (2026-12-19)
 

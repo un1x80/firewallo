@@ -406,6 +406,7 @@ echo "##############END RESET################"
 
 case "$1" in
    'start')
+	check_conf #solo avvisi, non blocca l'avvio
 	ctrl_if ""
 	printf "\nStarting firewall..."
 				#Scrivo qualche appunto xchè non lo uso frequentemente.

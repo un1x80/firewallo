@@ -482,6 +482,7 @@ main () {
 banner_show 
 echo "EDITOR: $EDITOR --- MENU MAIN ---"
 save_status
+check_conf
 if [[ "$NFT" = "" && "$IPT" = "" ]] ;then
 	echo "INTERNAL ERROR: You must set Backend select iptables o nftables"
 fi

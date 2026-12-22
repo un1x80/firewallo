@@ -132,6 +132,29 @@ check "IP non valido: errore" is p_ip 1
 check "commento pericoloso: errore" bash -c "[ \$(cat '$W/default/p_inj.rc') = 1 ] && [ ! -e '$W/default/INIETTATO' ]"
 check "argomenti mancanti: errore" is p_args 1
 
+# ---------- Controllo di firewallo.conf ----------
+echo "== Controllo di firewallo.conf"
+cc() { # caso: crea la configurazione, lancia check_conf con interfacce finte
+    local d=$W/cc_$1; mkdir -p "$d/net" "$d/conf"; [ -f "$d/conf/firewallo.conf" ] || cp "$REPO/etc/firewallo/firewallo.conf" "$d/conf/"
+    for i in $2; do touch "$d/net/$i"; done
+    bash -c 'DIRCONF=$1; . "$1/firewallo.conf"; shift; for a in "$@"; do eval "$a"; done
+        eval "$(sed -n "/^color_text *()/,/^}/p;/^check_conf *()/,/^}/p" "'"$REPO"'/usr/local/firewallo/lib/firewallo.lib")"
+        NET_DIR=$(dirname "$DIRCONF")/net NFT=/bin/true check_conf; echo "rc=$?"' cc "$d/conf" "${@:3}" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$d/out"
+}
+cc ok "ens18 ens19 ens20 eth0 eth1 eth2 tun0 wg0" 'LANIF="ens18 eth0"' 'WANIF="ens19 eth1"' 'DMZIF="ens20 eth2"' 'VPNIF="tun0 wg0"'
+mkdir -p "$W/cc_bad/conf"; sed '1a VERS="0.1"' "$REPO/etc/firewallo/firewallo.conf" > "$W/cc_bad/conf/firewallo.conf"; touch "$W/cc_bad/conf/firewallo.conf.dpkg-dist"
+cc bad "ens18 ens19" 'LANIF="ens18 eth9"' 'WANIF="ens19 ens18 ppp0"' 'DMZIF=""' 'VPNIF="g0 wg0"' 'LANRANGE="10.1.1.0/24 10.81.81.0/33"' 'DMZRANGE="300.1.1.1"'
+B=$W/cc_bad/out
+check "configurazione corretta: nessun avviso" bash -c "[ \"\$(cat '$W/cc_ok/out')\" = rc=0 ]"
+check "interfacce che non esistono" grep -qE 'non esistono.* eth9 g0$' "$B"
+check "ppp/wg: solo avviso di interfaccia non presente ora" grep -qE 'non presenti ora.* ppp0 wg0' "$B"
+check "interfaccia in due zone" grep -qE 'più di una zona: ens18' "$B"
+check "reti scritte male" grep -qE 'LANRANGE/DMZRANGE: 10.81.81.0/33 300.1.1.1' "$B"
+check "riga VERS= vecchia" grep -q 'VERS= non serve' "$B"
+check "file .dpkg-dist" grep -q 'firewallo.conf.dpkg-dist' "$B"
+check "con avvisi ritorna 1" grep -q '^rc=1' "$B"
+check "avvio: avvisi stampati, nessun errore" bash -c "grep -q 'non esistono' '$W/default/out' && ! grep -q 'configuration errors' '$W/default/out'"
+
 # ---------- Aggiornamento .deb ----------
 echo "== Aggiornamento .deb"
 VERS=$(. "$REPO/usr/local/firewallo/lib/version"; echo "$VERS")

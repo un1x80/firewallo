@@ -228,3 +228,43 @@ else
 fi
 color_text "green" "${SAVE_DONE:-Regole salvate in} $saved"
 }
+
+#Controlla firewallo.conf e stampa solo gli avvisi: non ferma mai il firewall.
+#Ritorna 0 se è tutto a posto, 1 se ha stampato qualcosa.
+check_conf () {
+local netdir=${NET_DIR:-/sys/class/net} conf="$DIRCONF/firewallo.conf" found=0
+local zone i missing="" down="" twice="" seen=" " r bad=""
+for zone in LANIF WANIF DMZIF VPNIF ; do
+	eval "local list=\"\${$zone[*]}\""
+	for i in $list ; do
+		case "$seen" in *" $i "*) case " $twice " in *" $i "*) ;; *) twice="$twice $i" ;; esac ;; esac
+		seen="$seen$i "
+		[ -e "$netdir/$i" ] && continue
+		#ppp, tun, wg... compaiono solo quando la connessione è su
+		case "$i" in ppp*|tun*|tap*|wg*|ipsec*|vti*|gre*) down="$down $i" ;; *) missing="$missing $i" ;; esac
+	done
+done
+[ "$missing" != "" ] && { color_text "red" "${CONF_IF_MISSING:-firewallo.conf: interfacce che non esistono, le loro regole non servono:}$missing" ; found=1 ; }
+[ "$down" != "" ] && { color_text "yellow" "${CONF_IF_DOWN:-firewallo.conf: interfacce non presenti ora (normale per ppp/tun/wg finché la connessione non è su):}$down" ; found=1 ; }
+[ "$twice" != "" ] && { color_text "red" "${CONF_IF_TWICE:-firewallo.conf: interfacce in più di una zona:}$twice" ; found=1 ; }
+
+for r in ${LANRANGE[*]} ${DMZRANGE[*]} ; do
+	echo "$r" | grep -qE '^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(/([0-9]|[12][0-9]|3[0-2]))?$' || bad="$bad $r"
+done
+[ "$bad" != "" ] && { color_text "red" "${CONF_BAD_RANGE:-firewallo.conf: reti scritte male in LANRANGE/DMZRANGE:}$bad" ; found=1 ; }
+
+if [ "$NFT" != "" ] ; then
+	[ -x "$NFT" ] || { color_text "red" "${CONF_NO_BACKEND:-firewallo.conf: il programma indicato non esiste:} NFT=$NFT" ; found=1 ; }
+elif [ "$IPT" != "" ] ; then
+	[ -x "$IPT" ] || { color_text "red" "${CONF_NO_BACKEND:-firewallo.conf: il programma indicato non esiste:} IPT=$IPT" ; found=1 ; }
+else
+	color_text "red" "${CONF_NO_BACKEND_SET:-firewallo.conf: manca NFT= o IPT=.}" ; found=1
+fi
+
+#Residui di un aggiornamento
+grep -qE '^[[:space:]]*VERS=' "$conf" 2>/dev/null && { color_text "yellow" "${CONF_OLD_VERS:-firewallo.conf: la riga VERS= non serve più (la versione è in /usr/local/firewallo/lib/version), puoi toglierla.}" ; found=1 ; }
+local dist
+dist=$(find "$DIRCONF" -name '*.dpkg-dist' 2>/dev/null | sort | tr '\n' ' ')
+[ "$dist" != "" ] && { color_text "yellow" "${CONF_DPKG_DIST:-File nuovi del pacchetto da confrontare con i tuoi (diff), poi cancellarli:} $dist" ; found=1 ; }
+return $found
+}
