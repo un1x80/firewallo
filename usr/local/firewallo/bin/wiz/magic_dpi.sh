@@ -117,9 +117,9 @@ if [ "$NFT" != "" ]; then
     RULE=$(dpi_rule "$SRC_ADDR" "$DST_ADDR" "$PROTOCOL" "$SRC_PORT" "$DST_PORT" "$comment" "$QUIC")
     echo "$NFT_RULE_MSG"; echo "$RULE"
 
-    # In fondo al file, separata da una riga vuota (dpi_rule_remove la ritrova dal commento)
-    [ -s "$DIRCONF/filter/$CHAIN_SELECTED" ] && [ "$(tail -c1 "$DIRCONF/filter/$CHAIN_SELECTED")" != "" ] && echo >> "$DIRCONF/filter/$CHAIN_SELECTED"
-    printf '\n%s\n' "$RULE" >> "$DIRCONF/filter/$CHAIN_SELECTED"
+    # In fondo a filter/dpi e subito sul firewall acceso
+    DPI_FILE="$DIRCONF/filter/$CHAIN_SELECTED"
+    if dpi_rule_add "$RULE" ; then APPLIED=yes ; else APPLIED=no ; fi
 
     # Suricata serve solo dove si usa il DPI: si accende alla prima regola
     if ! command -v suricata > /dev/null ; then
@@ -127,7 +127,11 @@ if [ "$NFT" != "" ]; then
     elif ! systemctl is-active --quiet suricata ; then
         systemctl enable --now suricata && color_text "green" "${DPI_SURICATA_ON:-Suricata acceso e attivato al boot.}"
     fi
-    color_text "yellow" "${DPI_APPLY:-Per applicare la regola: restart, poi saveconf.}"
+    if [ "$APPLIED" = yes ] ; then
+        color_text "green" "${DPI_APPLIED_NOW:-Regola applicata. Per tenerla al riavvio: saveconf.}"
+    else
+        color_text "yellow" "${DPI_APPLY:-Per applicare: restart, poi saveconf.}"
+    fi
     read -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
 else
     echo "$INT_ERROR_MSG"

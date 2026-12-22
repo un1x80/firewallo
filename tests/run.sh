@@ -126,6 +126,14 @@ lib dpi_rule_list > "$S/list"
 check "regola DPI tolta con la sua regola QUIC" bash -c "[ \$(cat '$S/rm_ok.rc') = 0 ] && ! grep -q PRIMA '$S/dpi' && grep -q 'comment .*SECONDA' '$S/dpi'"
 check "elenco delle regole DPI" bash -c "[ \"\$(cat '$S/list')\" = SECONDA ]"
 check "regola DPI inesistente: errore" bash -c "[ \$(cat '$S/rm_ko.rc') = 1 ]"
+# dpi_rule_add: scrive in filter/dpi e applica subito, se il firewall è acceso
+printf '#regole' > "$S/dpi_live"
+timeout 30 unshare -rn bash -c '. "$1" >/dev/null 2>&1; NFT=nft DPI_FILE=$2
+    nft add table ip filter; nft "add chain ip filter FORWARD { type filter hook forward priority 0; policy drop; }"; nft add chain ip filter dpi
+    dpi_rule_add "$(dpi_rule 10.0.0.0/8 0.0.0.0/0 both any any DPI_LAN_1 quic)"; echo $? > $2.rc; nft list chain ip filter FORWARD > $2.nft' x "$L" "$S/dpi_live"
+bash -c '. "$1" >/dev/null 2>&1; NFT=nft DPI_FILE=$2; dpi_rule_add "$(dpi_rule 10.0.0.0/8 0.0.0.0/0 tcp any 443 SPENTO)"; echo $? > $2.off.rc' x "$L" "$S/dpi_live"
+check "regola DPI applicata subito al firewall acceso" bash -c "[ \$(cat '$S/dpi_live.rc') = 0 ] && grep -q 'jump dpi comment \"DPI_LAN_1\"' '$S/dpi_live.nft' && grep -q 'reject comment \"DPI_LAN_1_QUIC\"' '$S/dpi_live.nft'"
+check "firewall spento: regola solo nel file" bash -c "[ \$(cat '$S/dpi_live.off.rc') = 1 ] && grep -q '^#regole\$' '$S/dpi_live' && [ \"\$(grep -c '^#COMMENT:' '$S/dpi_live')\" = 2 ]"
 lib 'suricata_block Facebook; suricata_block Facebook; suricata_block DNS'
 check "Facebook: dominio intero e sottodomini, non notfacebook.com" grep -qF 'tls.sni; dotprefix; content:".facebook.com"; nocase; endswith; sid:1000001;' "$S/block.rules"
 check "anche gli altri domini del servizio (fbcdn.net)" grep -qF 'content:".fbcdn.net"' "$S/block.rules"

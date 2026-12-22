@@ -304,6 +304,20 @@ echo "\$NFT \"insert rule ip filter FORWARD ip saddr $src ip daddr $dst $l4$port
 return 0
 }
 
+#Applica subito al firewall acceso le righe scritte da dpi_rule (al prossimo avvio le carica filter/dpi).
+#Ritorna 1 se il firewall non è acceso con nftables.
+dpi_rule_apply () {
+[ "$NFT" != "" ] && $NFT list chain ip filter dpi > /dev/null 2>&1 || return 1
+eval "$1"
+}
+
+#Aggiunge a filter/dpi le righe di dpi_rule, separate da una riga vuota, e le applica subito
+dpi_rule_add () {
+[ -s "$DPI_FILE" ] && [ "$(tail -c1 "$DPI_FILE")" != "" ] && echo >> "$DPI_FILE"
+printf '\n%s\n' "$1" >> "$DPI_FILE"
+dpi_rule_apply "$1"
+}
+
 #Elenco dei commenti delle regole in filter/dpi
 dpi_rule_list () {
 grep -E '^#COMMENT:' "$DPI_FILE" 2>/dev/null | cut -d: -f2-

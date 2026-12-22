@@ -79,7 +79,28 @@ block_menu () {
     [ ${#sel[@]} -gt 0 ] || return 0
     cp -p "$DPI_RULES" "$DPI_RULES.bck"
     for choice in "${sel[@]}" ; do suricata_block "$choice" ; done
-    apply_rules
+    apply_rules && offer_lan_rule
+}
+
+# Senza regole in filter/dpi a Suricata non arriva niente: propone la LAN verso internet, con QUIC bloccato
+offer_lan_rule () {
+    local r n=0 rule ok=yes
+    grep -q 'jump dpi' "$DPI_FILE" 2>/dev/null && return 0
+    [ "$NFT" != "" ] && [ "$LANRANGE" != "" ] || return 0
+    color_text "yellow" "${DPI_NO_TRAFFIC:-Nessun traffico è mandato a Suricata: aggiungi una regola in Network dpi Filter.}"
+    read -e -p "${DPI_OFFER_LAN:-Mandare a Suricata il traffico della LAN verso internet (e bloccare QUIC)?} ($LANRANGE) [S/n]: " ans
+    case "$ans" in [nN]*) return 0 ;; esac
+    for r in $LANRANGE ; do
+        n=$((n + 1))
+        rule=$(dpi_rule "$r" 0.0.0.0/0 both any any "DPI_LAN_$n" quic)
+        echo "$rule"
+        dpi_rule_add "$rule" || ok=no
+    done
+    if [ "$ok" = yes ] ; then
+        color_text "green" "${DPI_APPLIED_NOW:-Regola applicata. Per tenerla al riavvio: saveconf.}"
+    else
+        color_text "yellow" "${DPI_APPLY:-Per applicare: restart, poi saveconf.}"
+    fi
 }
 
 unblock_menu () {

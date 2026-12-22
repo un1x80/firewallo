@@ -10,12 +10,11 @@ Documentation=man:suricata(8) man:suricatasc(8)
 [Service]
 Type=forking
 PIDFile=/run/suricata.pid
-ExecStartPre=/bin/mkdir -p /etc/suricata/rules
-ExecStartPre=/usr/bin/touch /etc/suricata/rules/block.rules
 ExecStart=/usr/bin/suricata -D -q 0 -c /etc/suricata/suricata.yaml --pidfile /run/suricata.pid
 # SIGUSR2: Suricata ricarica le regole senza fermarsi
 ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
+# /etc in sola lettura per Suricata: block.rules lo creano il pacchetto e il wizard
 ProtectSystem=full
 ProtectHome=true
 
