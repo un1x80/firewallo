@@ -148,7 +148,8 @@ Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: all
-Depends: bash (>= 4.0), coreutils, iptables, nftables, suricata, nano
+Depends: bash (>= 4.0), coreutils, iptables, nftables, nano
+Recommends: suricata
 Maintainer: Matteo Fioriti <fioritim@gmail.com>
 Description: Firewallo is a firewall manager for Debian GNU/Linux that uses iptables or nftables.
  Questo pacchetto include un sistema di gestione del firewall basato su iptables e nftables.
@@ -172,10 +173,11 @@ cat <<'EOF' > $PKG_DIR/DEBIAN/postinst
 # DPKG_ROOT è valorizzato da dpkg solo quando si installa in una directory diversa da /
 R="${DPKG_ROOT:-}"
 
-# Installare Suricata se non è già installato
-if [ "$R" = "" ] && ! dpkg -s suricata >/dev/null 2>&1; then
-    apt update
-    apt install -y suricata
+# Suricata serve solo al DPI: è raccomandato, non obbligatorio. Senza Suricata non si configura niente.
+# (apt non si può lanciare da qui: dpkg è già in uso)
+if [ "$R" = "" ] && ! command -v suricata >/dev/null 2>&1; then
+    echo "firewallo: suricata is not installed, DPI is not available (apt install suricata, then reinstall firewallo)"
+    exit 0
 fi
 
 # suricata.yaml: si sostituisce solo se l'utente non lo ha modificato
@@ -183,7 +185,7 @@ NEW_YAML="$R/usr/local/firewallo/ansible/postinst/suricata.yaml"
 CUR_YAML="$R/etc/suricata/suricata.yaml"
 STATE="$R/var/lib/firewallo/suricata.yaml.md5"   # md5 dell'ultimo file installato da firewallo
 # md5 dei suricata.yaml distribuiti da firewallo prima che esistesse STATE
-KNOWN="0f50e1a86a399f2cbd855532d6d07885 7f8bd4f3eeb51a84a7b12d49520eda7c 95826cf292e1b352543c0e7186393dc2 dda1874ee818e653e71bfc1474ea6dba ea19cb31fbe04c1c0d45ecfaac81bffd"
+KNOWN="0f50e1a86a399f2cbd855532d6d07885 7f8bd4f3eeb51a84a7b12d49520eda7c 95826cf292e1b352543c0e7186393dc2 dda1874ee818e653e71bfc1474ea6dba ea19cb31fbe04c1c0d45ecfaac81bffd caf37fbc1c01e6e3e774fe7450737246"
 md5_of() { md5sum < "$1" | cut -d ' ' -f 1; }
 
 YAML_CHANGED=no
@@ -214,22 +216,32 @@ elif [ "$CUR_MD5" != "$NEW_MD5" ]; then
   echo "firewallo: /etc/suricata/suricata.yaml is customized and was kept; new version in suricata.yaml.firewallo-new"
 fi
 
-# Copia del file suricata.service personalizzato
-if [ "$R" != "" ]; then exit 0; fi
-install -m 644 /usr/local/firewallo/ansible/postinst/suricata.service /lib/systemd/system/suricata.service
+# File delle regole del wizard: Suricata non parte se manca
+mkdir -p "$R/etc/suricata/rules"
+[ -e "$R/etc/suricata/rules/block.rules" ] || echo "# Regole di firewallo (menu networkdpi -> Protocol block)" > "$R/etc/suricata/rules/block.rules"
 
-# Ricaricare il daemon di systemd
+if [ "$R" != "" ]; then exit 0; fi
+
+# suricata.service di firewallo (coda NFQUEUE 0) in /etc/systemd/system: ha la precedenza su quello Debian,
+# che resta intatto in /lib/systemd/system. Le versioni precedenti lo sovrascrivevano.
+UNIT_CHANGED=no
+cmp -s /usr/local/firewallo/ansible/postinst/suricata.service /etc/systemd/system/suricata.service || UNIT_CHANGED=yes
+install -m 644 /usr/local/firewallo/ansible/postinst/suricata.service /etc/systemd/system/suricata.service
 systemctl daemon-reload
 
-# Avviare il servizio Suricata (riavvio se è cambiata la configurazione)
-if [ "$YAML_CHANGED" = "yes" ]; then
+# Suricata acceso solo dove si usa il DPI (regole "jump dpi" in /etc/firewallo/filter/dpi).
+# Con un suricata.yaml personalizzato si lascia com'è: potrebbe servire ad altro.
+if grep -q 'jump dpi' /etc/firewallo/filter/dpi 2>/dev/null; then
+  systemctl enable suricata
+  if [ "$YAML_CHANGED" = "yes" ] || [ "$UNIT_CHANGED" = "yes" ] || ! systemctl is-active --quiet suricata; then
+    systemctl restart suricata
+  fi
+elif [ "$REPLACE" = "yes" ]; then
+  systemctl disable --now suricata 2>/dev/null
+  echo "firewallo: no DPI rules, suricata stopped and disabled (the DPI wizard starts it again)"
+elif systemctl is-active --quiet suricata && [ "$UNIT_CHANGED" = "yes" ]; then
   systemctl restart suricata
-else
-  systemctl start suricata
 fi
-
-# Abilitare Suricata all'avvio del sistema
-systemctl enable suricata
 
 exit 0
 EOF

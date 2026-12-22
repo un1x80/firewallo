@@ -1,0 +1,50 @@
+# Servizi bloccabili dal wizard Suricata (menu networkdpi -> Protocol block).
+# Formato: Nome|domini separati da spazio   oppure   Nome|@protocollo
+#  - dominio: blocca il dominio e tutti i suoi sottodomini, letto nel nome del sito (SNI TLS e Host HTTP).
+#    "facebook.com" blocca www.facebook.com, non notfacebook.com.
+#  - @protocollo: blocca il protocollo riconosciuto da Suricata (app-layer), su qualunque porta.
+# I servizi passano soprattutto da HTTPS: per bloccarli il traffico deve andare a Suricata (Network dpi Filter)
+# e QUIC (UDP 443) va bloccato, altrimenti il browser non usa TLS su TCP e il nome del sito non si vede.
+# Le app che usano protocolli propri (Telegram, WhatsApp chiamate, giochi) possono passare lo stesso.
+Amazon Prime Video|primevideo.com aiv-cdn.net aiv-delivery.net media-amazon.com
+Apple Music|music.apple.com
+Discord|discord.com discord.gg discordapp.com discordapp.net discord.media
+Dropbox|dropbox.com dropboxapi.com dropboxusercontent.com db.tt
+Facebook|facebook.com facebook.net fbcdn.net fb.com fbsbx.com
+Gmail|gmail.com mail.google.com
+Google Drive|drive.google.com docs.google.com drive.usercontent.google.com
+Instagram|instagram.com cdninstagram.com
+Microsoft Teams|teams.microsoft.com teams.live.com teams.cloud.microsoft
+Netflix|netflix.com netflix.net nflxvideo.net nflximg.net nflxext.com nflxso.net
+OneDrive|onedrive.com onedrive.live.com 1drv.com 1drv.ms
+PlayStation Network|playstation.com playstation.net sonyentertainmentnetwork.com
+Skype|skype.com skypeassets.com
+Spotify|spotify.com scdn.co spotifycdn.com
+Steam|steampowered.com steamcommunity.com steamstatic.com steamcontent.com
+Telegram|telegram.org telegram.me t.me
+TikTok|tiktok.com tiktokcdn.com tiktokv.com ttwstatic.com byteoversea.com
+Twitter-X|twitter.com x.com twimg.com t.co
+WhatsApp|whatsapp.com whatsapp.net wa.me
+Xbox Live|xbox.com xboxlive.com
+YouTube|youtube.com googlevideo.com ytimg.com youtu.be youtube-nocookie.com youtubei.googleapis.com
+Zoom|zoom.us zoom.com zoomgov.com
+DCERPC|@dcerpc
+DHCP|@dhcp
+DNS|@dns
+FTP|@ftp
+HTTP - tutto il web in chiaro|@http
+HTTPS-TLS - tutto il web cifrato|@tls
+IKEv2 - VPN IPsec|@ikev2
+IMAP|@imap
+Kerberos|@krb5
+MQTT|@mqtt
+NFS|@nfs
+NTP|@ntp
+RDP - Desktop remoto|@rdp
+SIP - VoIP|@sip
+SMB - condivisioni Windows|@smb
+SMTP|@smtp
+SNMP|@snmp
+SSH|@ssh
+TFTP|@tftp
+VNC - RFB|@rfb

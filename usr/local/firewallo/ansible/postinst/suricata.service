@@ -1,17 +1,20 @@
+# Installato da firewallo in /etc/systemd/system: ha la precedenza su quello del pacchetto Debian
+# (/lib/systemd/system/suricata.service), che resta intatto.
+# Suricata legge la coda NFQUEUE 0 (DPI di firewallo) invece di un'interfaccia.
 [Unit]
-Description=Suricata IDS/IDP daemon
-After=network.target network-online.target
-Requires=network-online.target
+Description=Suricata IDS/IPS (DPI di firewallo, NFQUEUE 0)
+After=network-online.target
+Wants=network-online.target
 Documentation=man:suricata(8) man:suricatasc(8)
-Documentation=https://suricata-ids.org/docs/
 
 [Service]
 Type=forking
-#Environment=LD_PRELOAD=/usr/lib/libtcmalloc_minimal.so.4
 PIDFile=/run/suricata.pid
+ExecStartPre=/bin/mkdir -p /etc/suricata/rules
+ExecStartPre=/usr/bin/touch /etc/suricata/rules/block.rules
 ExecStart=/usr/bin/suricata -D -q 0 -c /etc/suricata/suricata.yaml --pidfile /run/suricata.pid
-ExecReload=/usr/bin/suricatasc -c reload-rules ; /bin/kill -HUP $MAINPID
-ExecStop=/usr/bin/suricatasc -c shutdown
+# SIGUSR2: Suricata ricarica le regole senza fermarsi
+ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
 ProtectSystem=full
 ProtectHome=true

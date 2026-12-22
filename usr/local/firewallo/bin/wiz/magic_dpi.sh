@@ -44,26 +44,20 @@ while true; do
     fi
 done
 
-# Mostra il menu per la scelta del protocollo (tcp o udp)
+# Protocollo: tcp, udp o entrambi (DNS, NTP, SIP... sono UDP)
 while true; do
     echo ""
     echo "$PROTOCOL_PROMPT"
     echo "$TCP_OPTION"
     echo "$UDP_OPTION"
+    echo "${DPI_BOTH_OPTION:-3) TCP e UDP (predefinito)}"
     read -e -p "$CHOICE_PROMPT" protocol_choice
 
-    case $protocol_choice in
-        1)
-            PROTOCOL="tcp"
-            break
-            ;;
-        2)
-            PROTOCOL="udp"
-            break
-            ;;
-        *)
-            handle_error "$INVALID_PROTOCOL" ; sleep 1
-            ;;
+    case ${protocol_choice:-3} in
+        1) PROTOCOL="tcp" ; break ;;
+        2) PROTOCOL="udp" ; break ;;
+        3) PROTOCOL="both" ; break ;;
+        *) handle_error "$INVALID_PROTOCOL" ; sleep 1 ;;
     esac
 done
 
@@ -110,24 +104,32 @@ while true; do
     fi
 done
 
-# Regola nftables: il traffico scelto va alla catena dpi, che lo segna; se il firewall lo accetta, dpi_queue lo passa a Suricata (queue 0)
-if [ "$NFT" != "" ]; then
-    # Adatta le porte per nftables
-    SRC_PORT_OPTION_NFT=$(parse_port_range_nft "$SRC_PORT")
-    DST_PORT_OPTION_NFT=$(parse_port_range_nft "$DST_PORT")
-    
-    # Costruisci il comando nftables per aggiungere la regola nella catena dpi
-    nft_cmd="nft \"insert rule ip filter FORWARD ip saddr $SRC_ADDR ip daddr $DST_ADDR $PROTOCOL sport $SRC_PORT_OPTION_NFT $PROTOCOL dport $DST_PORT_OPTION_NFT counter jump dpi comment \\\"$comment\\\"\""
-    
-    echo "$NFT_RULE_MSG"; echo "$nft_cmd"
-    
-    # Aggiungi la regola al file di configurazione, posizionandola in fondo
-    echo "
-#COMMENT:$comment
-$nft_cmd" >> $DIRCONF/filter/$CHAIN_SELECTED
+# QUIC (HTTP/3 su UDP 443): il nome del sito è cifrato, Suricata non lo legge. Rifiutandolo il browser passa a TLS su TCP.
+read -e -p "${DPI_QUIC_PROMPT:-Bloccare QUIC (UDP 443) per questo traffico? Serve per bloccare siti e app come YouTube o Facebook [S/n]: }" quic_choice
+case "$quic_choice" in [nN]*) QUIC="" ;; *) QUIC="quic" ;; esac
 
- #   echo "PRESS ENTER TO CONTINUE..." ; read ENTER
+# Regola nftables: il traffico scelto va alla catena dpi, che segna la connessione; se il firewall la accetta,
+# dpi_queue manda a Suricata andata e risposte (vedi dpi_chains in firewallo.lib)
+if [ "$NFT" != "" ]; then
+    if dpi_rule_list | grep -qxF "$comment"; then
+        color_text "red" "${DPI_RULE_EXISTS:-Esiste già una regola DPI con questo commento:} $comment" ; sleep 2 ; exit 1
+    fi
+    RULE=$(dpi_rule "$SRC_ADDR" "$DST_ADDR" "$PROTOCOL" "$SRC_PORT" "$DST_PORT" "$comment" "$QUIC")
+    echo "$NFT_RULE_MSG"; echo "$RULE"
+
+    # In fondo al file, separata da una riga vuota (dpi_rule_remove la ritrova dal commento)
+    [ -s "$DIRCONF/filter/$CHAIN_SELECTED" ] && [ "$(tail -c1 "$DIRCONF/filter/$CHAIN_SELECTED")" != "" ] && echo >> "$DIRCONF/filter/$CHAIN_SELECTED"
+    printf '\n%s\n' "$RULE" >> "$DIRCONF/filter/$CHAIN_SELECTED"
+
+    # Suricata serve solo dove si usa il DPI: si accende alla prima regola
+    if ! command -v suricata > /dev/null ; then
+        color_text "red" "${DPI_NO_SURICATA:-Suricata non è installato: apt install suricata, poi reinstallare firewallo.}"
+    elif ! systemctl is-active --quiet suricata ; then
+        systemctl enable --now suricata && color_text "green" "${DPI_SURICATA_ON:-Suricata acceso e attivato al boot.}"
+    fi
+    color_text "yellow" "${DPI_APPLY:-Per applicare la regola: restart, poi saveconf.}"
+    read -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
 else
     echo "$INT_ERROR_MSG"
-  #  echo "PRESS ENTER TO CONTINUE..." ; read ENTER
+    read -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
 fi

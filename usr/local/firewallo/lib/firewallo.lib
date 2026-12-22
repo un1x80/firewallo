@@ -268,3 +268,120 @@ dist=$(find "$DIRCONF" -name '*.dpkg-dist' 2>/dev/null | sort | tr '\n' ' ')
 [ "$dist" != "" ] && { color_text "yellow" "${CONF_DPKG_DIST:-File nuovi del pacchetto da confrontare con i tuoi (diff), poi cancellarli:} $dist" ; found=1 ; }
 return $found
 }
+
+############ DPI (Suricata) ############
+#Le regole in filter/dpi (scritte da magic_dpi.sh) fanno "jump dpi" da FORWARD: dpi segna la connessione
+#(ct mark) e torna indietro, così il pacchetto passa comunque dalle catene di zona.
+#dpi_queue è agganciata a forward dopo FORWARD (priority 10): ci arriva solo quello che il firewall ha accettato,
+#e i pacchetti delle connessioni segnate vanno a Suricata in entrambe le direzioni (andata e risposte).
+#Suricata vede la connessione intera e può leggere il nome del sito. Se Suricata è fermo, "bypass" li lascia passare.
+DPI_MARK="0x40000000"
+DPI_FILE=${DPI_FILE:-/etc/firewallo/filter/dpi}
+DPI_RULES=${DPI_RULES:-/etc/suricata/rules/block.rules}
+DPI_SERVICES=${DPI_SERVICES:-/usr/local/firewallo/data/dpi_services}
+DPI_SID_BASE=1000000 #sid delle regole locali: da 1000001, per non scontrarsi con regole scaricate
+
+dpi_chains () {
+$NFT "add rule ip filter dpi ct mark set ct mark or $DPI_MARK counter return"
+$NFT "add chain ip filter dpi_queue { type filter hook forward priority 10; policy accept; }"
+$NFT "add rule ip filter dpi_queue ct mark and $DPI_MARK == $DPI_MARK counter queue num 0 bypass"
+}
+
+#Riga per filter/dpi. uso: dpi_rule sorgente destinazione tcp|udp|both porta_sorgente porta_destinazione commento [quic]
+#Con quic, anche UDP 443 (QUIC) dalla sorgente alla destinazione viene rifiutato: il browser ripiega su TLS/TCP,
+#dove Suricata legge il nome del sito.
+dpi_rule () {
+local src=$1 dst=$2 proto=$3 sport=$4 dport=$5 comment=$6 quic=$7 l4 ports=""
+case "$proto" in
+	tcp|udp) l4="meta l4proto $proto" ;;
+	*) l4="meta l4proto { tcp, udp }" ;;
+esac
+[ "$sport" = "any" ] || [ "$sport" = "" ] || ports="$ports th sport $(echo "$sport" | tr ':' '-')"
+[ "$dport" = "any" ] || [ "$dport" = "" ] || ports="$ports th dport $(echo "$dport" | tr ':' '-')"
+echo "#COMMENT:$comment"
+echo "\$NFT \"insert rule ip filter FORWARD ip saddr $src ip daddr $dst $l4$ports ct state new counter jump dpi comment \\\"$comment\\\"\""
+[ "$quic" = "quic" ] && echo "\$NFT \"insert rule ip filter FORWARD ip saddr $src ip daddr $dst udp dport 443 counter reject comment \\\"${comment}_QUIC\\\"\""
+return 0
+}
+
+#Elenco dei commenti delle regole in filter/dpi
+dpi_rule_list () {
+grep -E '^#COMMENT:' "$DPI_FILE" 2>/dev/null | cut -d: -f2-
+}
+
+#Toglie da filter/dpi il blocco "#COMMENT:nome" e le righe che lo seguono fino al prossimo commento o riga vuota
+dpi_rule_remove () {
+local tmp
+grep -qxF "#COMMENT:$1" "$DPI_FILE" 2>/dev/null || return 1
+tmp=$(mktemp) || return 1
+awk -v c="#COMMENT:$1" '$0 == c {skip=1; next} skip && (/^#COMMENT:/ || /^[[:space:]]*$/) {skip=0} !skip' "$DPI_FILE" > "$tmp" && cat "$tmp" > "$DPI_FILE"
+rm -f "$tmp"
+}
+
+#Domini o @protocollo di un servizio
+dpi_service () {
+awk -F'|' -v n="$1" '!/^#/ && $1 == n {print $2; exit}' "$DPI_SERVICES"
+}
+dpi_service_names () {
+grep -v '^#' "$DPI_SERVICES" | grep '|' | cut -d'|' -f1
+}
+
+#Primo sid libero in block.rules (da DPI_SID_BASE+1)
+suricata_next_sid () {
+local max
+max=$(grep -oE 'sid: *[0-9]+' "$DPI_RULES" 2>/dev/null | grep -oE '[0-9]+' | sort -n | tail -1)
+[ "${max:-0}" -lt "$DPI_SID_BASE" ] && max=$DPI_SID_BASE
+echo $((max + 1))
+}
+
+#Regole Suricata per un servizio. uso: suricata_rules nome primo_sid
+#Il dominio si confronta per intero: dotprefix aggiunge un punto davanti al nome letto, endswith lo àncora alla fine,
+#quindi ".facebook.com" prende facebook.com e www.facebook.com ma non notfacebook.com.
+suricata_rules () {
+local name=$1 sid=$2 what d
+what=$(dpi_service "$name")
+[ "$what" != "" ] || return 1
+case "$what" in
+	@*)
+		#Protocollo nell'intestazione: con "drop ip ... app-layer-protocol:" Suricata 6 non blocca l'UDP (DNS)
+		echo "drop ${what#@} any any -> any any (msg:\"firewallo: $name\"; sid:$sid; rev:1;)" ;;
+	*)
+		for d in $what ; do
+			echo "drop tls any any -> any any (msg:\"firewallo: $name\"; tls.sni; dotprefix; content:\".$d\"; nocase; endswith; sid:$sid; rev:1;)"
+			sid=$((sid + 1))
+			echo "drop http any any -> any any (msg:\"firewallo: $name\"; http.host; dotprefix; content:\".$d\"; endswith; sid:$sid; rev:1;)"
+			sid=$((sid + 1))
+		done ;;
+esac
+}
+
+#Servizi bloccati in block.rules
+suricata_blocked () {
+grep -oE 'msg:"firewallo: [^"]*"' "$DPI_RULES" 2>/dev/null | sed -E 's/^msg:"firewallo: //; s/"$//' | sort -u
+}
+
+#Aggiunge un servizio a block.rules (se non c'è già)
+suricata_block () {
+suricata_blocked | grep -qxF "$1" && return 0
+suricata_rules "$1" "$(suricata_next_sid)" >> "$DPI_RULES"
+}
+
+#Toglie un servizio da block.rules
+suricata_unblock () {
+local tmp
+tmp=$(mktemp) || return 1
+grep -vF "msg:\"firewallo: $1\";" "$DPI_RULES" > "$tmp" ; cat "$tmp" > "$DPI_RULES" ; rm -f "$tmp"
+}
+
+#Avvisi sul DPI per il menù: stampa solo se c'è qualcosa che non va
+dpi_status () {
+[ "$NFT" != "" ] || return 0
+local n
+n=$($NFT list chain ip filter FORWARD 2>/dev/null | grep -c 'jump dpi')
+[ "$n" -gt 0 ] || return 0
+if ! systemctl is-active --quiet suricata 2>/dev/null ; then
+	color_text "red" "${DPI_SURICATA_DOWN:-DPI: Suricata è fermo, il traffico delle regole DPI passa senza controllo:} $n"
+elif [ "$(grep -cE '^[[:space:]]*(drop|reject|alert|pass)' "$DPI_RULES" 2>/dev/null)" = "0" ] ; then
+	color_text "yellow" "${DPI_NO_RULES:-DPI: Suricata non ha regole di blocco (networkdpi -> Protocol block).}"
+fi
+}

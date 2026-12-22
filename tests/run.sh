@@ -60,6 +60,9 @@ for r in $LANRANGE; do nft add rule ip nat POSTROUTING oifname "$WANIF_1" ip sad
 N
 # regola DPI come la scrive magic_dpi.sh
 printf '\nnft "insert rule ip filter FORWARD ip saddr 10.0.0.0/8 ip daddr 10.1.1.1/32 tcp sport 1-65535 tcp dport 80 counter jump dpi comment \\"DPI_WEB\\""\n' >> "$W/vars/etc/firewallo/filter/dpi"
+# regola DPI come la scrive oggi magic_dpi.sh (dpi_rule), con blocco QUIC
+bash -c '. "$1/usr/local/firewallo/lib/firewallo.lib" >/dev/null 2>&1; dpi_rule 10.0.0.0/8 0.0.0.0/0 both any 443 DPI_NUOVA quic' x "$REPO" > "$W/dpi_nuova"
+printf '\n' >> "$W/vars/etc/firewallo/filter/dpi"; cat "$W/dpi_nuova" >> "$W/vars/etc/firewallo/filter/dpi"
 save_after() { # caso backend: salva, poi ferma il firewall e prova a salvare di nuovo
     cat > "$W/$1/after.sh" <<A
 systemctl() { :; }
@@ -104,8 +107,42 @@ check "nat: \$LANRANGE valorizzata" bash -c "[ \$(grep -c 'CON_LANRANGE' '$W/var
 check "nessun errore all'avvio" hasnt 'configuration errors' "$W/vars/out"
 echo "== DPI (Suricata)"
 check "la regola del wizard porta a dpi" bash -c "grep -q 'jump dpi comment \"DPI_WEB\"' '$W/vars/rules'"
-check "dpi segna e torna alle regole di zona, senza coda" bash -c "c=\$(awk '/chain dpi \{/{f=1} f{print} f&&/^\t}/{exit}' '$W/vars/rules'); echo \"\$c\" | grep -q 'meta mark set .* return' && ! echo \"\$c\" | grep -q queue"
-check "la coda è dopo FORWARD (priority 10) e solo per i segnati" bash -c "c=\$(awk '/chain dpi_queue \{/{f=1} f{print} f&&/^\t}/{exit}' '$W/vars/rules'); echo \"\$c\" | grep -q 'hook forward priority filter + 10' && echo \"\$c\" | grep -q 'meta mark & 0x40000000 == 0x40000000 .*queue'"
+check "dpi segna la connessione e torna alle regole di zona, senza coda" bash -c "c=\$(awk '/chain dpi \{/{f=1} f{print} f&&/^\t}/{exit}' '$W/vars/rules'); echo \"\$c\" | grep -q 'ct mark set .* return' && ! echo \"\$c\" | grep -q queue"
+check "la coda è dopo FORWARD (priority 10) e solo per i segnati" bash -c "c=\$(awk '/chain dpi_queue \{/{f=1} f{print} f&&/^\t}/{exit}' '$W/vars/rules'); echo \"\$c\" | grep -q 'hook forward priority filter + 10' && echo \"\$c\" | grep -q 'ct mark & 0x40000000 == 0x40000000 .*queue'"
+check "regola nuova del wizard: TCP e UDP, solo connessioni nuove" grep -qE 'meta l4proto \{ tcp, udp \} th dport 443 ct state new counter .*jump dpi comment "DPI_NUOVA"' "$W/vars/rules"
+check "regola nuova del wizard: QUIC rifiutato" grep -qE 'udp dport 443 counter .*reject comment "DPI_NUOVA_QUIC"' "$W/vars/rules"
+
+echo "== Regole DPI e di Suricata (wizard)"
+L="$REPO/usr/local/firewallo/lib/firewallo.lib"
+S=$W/suricata; mkdir -p "$S"
+# ogni prova in una shell nuova con la libreria del repository e file temporanei
+lib() { bash -c '. "$1" >/dev/null 2>&1; DPI_RULES=$2/block.rules DPI_FILE=$2/dpi DPI_SERVICES=$3; shift 3; eval "$*"' x "$L" "$S" "$REPO/usr/local/firewallo/data/dpi_services" "$@"; }
+printf '#regole\n' > "$S/dpi"
+lib 'dpi_rule 10.0.0.0/8 0.0.0.0/0 tcp any 443 PRIMA quic >> $DPI_FILE; echo >> $DPI_FILE; dpi_rule 10.0.0.0/8 0.0.0.0/0 udp 1000:2000 53 SECONDA >> $DPI_FILE'
+check "regola DPI: intervallo di porte" grep -q 'meta l4proto udp th sport 1000-2000 th dport 53 ct state new' "$S/dpi"
+lib 'dpi_rule_remove PRIMA'; echo $? > "$S/rm_ok.rc"
+lib 'dpi_rule_remove NON_CE'; echo $? > "$S/rm_ko.rc"
+lib dpi_rule_list > "$S/list"
+check "regola DPI tolta con la sua regola QUIC" bash -c "[ \$(cat '$S/rm_ok.rc') = 0 ] && ! grep -q PRIMA '$S/dpi' && grep -q 'comment .*SECONDA' '$S/dpi'"
+check "elenco delle regole DPI" bash -c "[ \"\$(cat '$S/list')\" = SECONDA ]"
+check "regola DPI inesistente: errore" bash -c "[ \$(cat '$S/rm_ko.rc') = 1 ]"
+lib 'suricata_block Facebook; suricata_block Facebook; suricata_block DNS'
+check "Facebook: dominio intero e sottodomini, non notfacebook.com" grep -qF 'tls.sni; dotprefix; content:".facebook.com"; nocase; endswith; sid:1000001;' "$S/block.rules"
+check "anche gli altri domini del servizio (fbcdn.net)" grep -qF 'content:".fbcdn.net"' "$S/block.rules"
+check "servizio già bloccato: nessun doppione" bash -c "[ \$(grep -c 'content:\".facebook.com\"' '$S/block.rules') = 2 ]"
+check "protocollo nell'intestazione (DNS anche su UDP)" grep -qE '^drop dns any any -> any any \(msg:"firewallo: DNS"; sid:1000011;' "$S/block.rules"
+lib 'suricata_unblock Facebook'
+check "sblocco: tolto solo quel servizio" bash -c "! grep -q Facebook '$S/block.rules' && grep -q 'firewallo: DNS' '$S/block.rules'"
+check "sid nuovi dopo l'ultimo usato" bash -c "[ \"\$(bash -c '. \"$L\" >/dev/null 2>&1; DPI_RULES=$S/block.rules suricata_next_sid')\" = 1000012 ]"
+if command -v suricata >/dev/null; then
+    mkdir -p "$S/all/rules" "$S/all/log"
+    sed -e "s|/etc/suricata/rules|$S/all/rules|" -e "s|/var/log/suricata/|$S/all/log/|" -e "/^unix-command:/,/enabled:/ s/enabled: yes/enabled: no/" \
+        "$REPO/usr/local/firewallo/ansible/postinst/suricata.yaml" > "$S/all/s.yaml"
+    bash -c '. "$1" >/dev/null 2>&1; DPI_RULES=$2 DPI_SERVICES=$3; while read -r n; do suricata_block "$n"; done < <(dpi_service_names)' x "$L" "$S/all/rules/block.rules" "$REPO/usr/local/firewallo/data/dpi_services"
+    check "suricata -T: suricata.yaml e i blocchi di tutti i servizi validi" bash -c "timeout 120 suricata -T -c '$S/all/s.yaml' -l '$S/all/log' && grep -q ' 0 rules failed' '$S/all/log/suricata.log'"
+else
+    echo "  (suricata non installato: salto la prova delle regole con suricata -T)"
+fi
 saved_ok() { # caso testo_atteso
     [ "$(cat "$W/$1/save_ok.rc")" = 0 ] && grep -q -- "$2" "$W/$1/saved" &&
     [ "$(cat "$W/$1/save_stop.rc")" = 1 ] && cmp -s "$W/$1/saved" "$W/$1/saved_running"
@@ -198,6 +235,8 @@ else
     check "cambia solo il programma: nessuna domanda" kept prev
     check "il programma è quello nuovo ($VERS)" grep -q "\"$VERS\"" "$W/root_vecchia/usr/local/firewallo/lib/version"
     check "suricata.yaml modificato: conservato" grep -q MIO_YAML "$W/root_vecchia/etc/suricata/suricata.yaml"
+    check "suricata raccomandato, non obbligatorio" bash -c "dpkg-deb -f '$W/nuova.deb' Recommends | grep -qw suricata && ! dpkg-deb -f '$W/nuova.deb' Depends | grep -qw suricata"
+    check "block.rules creato all'installazione" test -s "$W/root_senza/etc/suricata/rules/block.rules"
     check "suricata.yaml non modificato: aggiornato" cmp "$W/root_senza/etc/suricata/suricata.yaml" "$REPO/usr/local/firewallo/ansible/postinst/suricata.yaml"
     [ $FAILED = 0 ] || tail -n 15 "$W"/root_*.log
 fi

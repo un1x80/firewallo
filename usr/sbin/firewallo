@@ -292,9 +292,11 @@ function show_menu {
     echo "======================================"
     echo "  Network Deep Packet Inspection      "
     echo "======================================"
-    echo "1) Protocol block"
-    echo "2) Network dpi Filter"
+    echo "1) Protocol block (Suricata rules)"
+    echo "2) Network dpi Filter (traffic sent to Suricata)"
+    echo "3) Network dpi rules: list and remove"
     echo "q) Exit"
+    [ "$NFT" != "" ] || echo "(DPI: nftables only)"
     echo "======================================"
     echo -n "Select an option: "
 }
@@ -310,6 +312,26 @@ function suricata_wizard {
 
 function dpi_wizard {
     $DIRBIN/wiz/magic_dpi.sh ;
+}
+
+#Elenco delle regole di filter/dpi, con rimozione
+function dpi_rules_menu {
+    local names choice
+    mapfile -t names < <(dpi_rule_list)
+    if [ ${#names[@]} = 0 ] ; then
+        echo "${DPI_RULES_NONE:-Nessuna regola DPI.}"
+    else
+        PS3="${DPI_RULES_PS3:-Numero della regola da togliere, 0 per uscire: }"
+        select choice in "${names[@]}" ; do
+            [ "$REPLY" = "0" ] && break
+            if [ -n "$choice" ] ; then
+                dpi_rule_remove "$choice" && color_text "green" "${DPI_RULE_REMOVED:-Regola tolta:} $choice"
+                color_text "yellow" "${DPI_APPLY:-Per applicare: restart, poi saveconf.}"
+                break
+            fi
+        done
+    fi
+    read -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
 }
 
 #function wg_manager_wizard {
@@ -333,6 +355,10 @@ do
         2)
             banner_show #Visualizza il banner 
             dpi_wizard
+            ;;
+        3)
+            banner_show #Visualizza il banner
+            dpi_rules_menu
             ;;
         q)
             echo "Exit"
@@ -483,6 +509,7 @@ banner_show
 echo "EDITOR: $EDITOR --- MENU MAIN ---"
 save_status
 check_conf
+dpi_status
 if [[ "$NFT" = "" && "$IPT" = "" ]] ;then
 	echo "INTERNAL ERROR: You must set Backend select iptables o nftables"
 fi

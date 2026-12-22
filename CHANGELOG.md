@@ -20,10 +20,30 @@ The release notes on GitHub are taken from here.
   `filter/*`, `nat/firewallo.nat`, `mangle/firewallo.mangle` and `filter/dpi`. Before they were empty and those
   rules failed to load. **Rules that used them were skipped until now and will be loaded after the upgrade:
   check them first** with `grep -rn '\$NFT\|\$IPT\|VPNIF_\|RANGE' /etc/firewallo`.
-- DPI: with Suricata in `accept` mode, traffic sent to DPI was accepted without going through the zone rules.
-  Now Suricata only receives traffic the firewall has already accepted, so it can still block but can no longer
-  let through what the firewall blocks. Suricata no longer sees (or alerts on) blocked traffic.
-  Existing DPI rules keep working unchanged.
+- DPI (Suricata) reworked: until now it never blocked anything. Tested with Suricata 6.0 and 7.0 (`tests/dpi.sh`).
+  - Suricata only saw the client-to-server half of each connection, so it could not read the site name.
+    Now the whole connection is marked (`ct mark`) and both directions go to Suricata.
+  - With Suricata in `accept` mode, traffic sent to DPI skipped the zone rules. Now Suricata only receives
+    connections the firewall has already accepted: it can still block, but it can no longer let through what the
+    firewall blocks.
+  - UDP never reached Suricata (DNS, NTP, SIP... blocks did nothing). The DPI wizard now sends TCP and UDP by default.
+  - The DPI wizard can also reject QUIC (UDP 443): browsers then fall back to TLS over TCP, where the site name is
+    visible. Without this, YouTube, Facebook and Google bypassed the block.
+  - Site blocks match the whole domain and its subdomains (`facebook.com` no longer blocks `notfacebook.com`), cover
+    several domains per service (e.g. `fbcdn.net`), and also match plain HTTP. "Google Drive" no longer blocks all of
+    Google. Bitcoin, Ethereum, BitTorrent and Tor were removed: they only blocked those projects' websites.
+  - Protocol blocks now also work on UDP. Rule ids start at 1000001.
+  - The Suricata wizard lists the active blocks and can remove them; rules are checked with `suricata -T` and
+    reloaded without restarting Suricata. The networkdpi menu can list and remove DPI rules.
+  - The menu warns when DPI rules are active but Suricata is stopped (that traffic passes unchecked).
+  - Suricata is now recommended instead of required, and stopped and disabled where no DPI rule uses it
+    (the DPI wizard starts it). `/etc/suricata/rules/block.rules` is created at install.
+  - `suricata.service` is installed in `/etc/systemd/system` instead of overwriting Debian's file, which is restored
+    by the next Suricata upgrade. `suricata.yaml` logs to `/var/log/suricata/suricata.log` (before, Suricata logged
+    nothing), enables `suricatasc` and no longer needs `classification.config`.
+  - Rules written by the old Suricata wizard (`msg:"Drop ..."`, sid below 1000000) stay active but are not listed by
+    the new wizard: check `/etc/suricata/rules/block.rules` and remove them by hand.
+  - Site blocking by name is a basic filter: encrypted DNS, ECH or a VPN can get around it.
 - Configuration check: the menu and `start` now warn about problems in `firewallo.conf` without stopping the
   firewall: interfaces that do not exist (`ppp`/`tun`/`wg` ones only as "not present now"), an interface in more
   than one zone, malformed `LANRANGE`/`DMZRANGE`, a missing `nft`/`iptables` program, the obsolete `VERS=` line
