@@ -127,9 +127,8 @@ fi
 }
 
 #Funzione di restart 
+#Niente stop prima: aprirebbe il firewall. Con nftables start sostituisce le regole in un colpo solo
 restart () {
-check_process_firewallo || exit 1 ;
-stop
 start
 }
 

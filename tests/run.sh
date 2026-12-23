@@ -63,6 +63,26 @@ printf '\nnft "insert rule ip filter FORWARD ip saddr 10.0.0.0/8 ip daddr 10.1.1
 # regola DPI come la scrive oggi magic_dpi.sh (dpi_rule), con blocco QUIC
 bash -c '. "$1/usr/local/firewallo/lib/firewallo.lib" >/dev/null 2>&1; dpi_rule 10.0.0.0/8 0.0.0.0/0 both any 443 DPI_NUOVA quic' x "$REPO" > "$W/dpi_nuova"
 printf '\n' >> "$W/vars/etc/firewallo/filter/dpi"; cat "$W/dpi_nuova" >> "$W/vars/etc/firewallo/filter/dpi"
+# atomico: le regole sbagliate si saltano, le altre si caricano tutte e il firewall parte sempre
+prepare atomico
+cat > "$W/atomico/after.sh" <<'A'
+R=etc/firewallo/filter/lan2fw
+cp $R lan2fw.orig
+printf '\nnft add rule ip filter lan2fw ip saddr 10.9.9.1 counter accept\nnft add rule ip filter lan2fw ip saddr 10.9.9.2 counter accept\n' >> $R
+bash etc/init.d/firewallo.nft restart; nft list ruleset > rules_giuste
+cp lan2fw.orig $R
+# tre errori: parola mancante, graffa non chiusa (nft darebbe la colpa alla riga dopo), catena che non esiste
+printf '\nnft add rule ip filter lan2fw sbagliata\nnft add rule ip filter lan2fw ip saddr 10.9.9.1 counter accept\nnft "add rule ip filter lan2fw tcp dport { 80, 443"\nnft add rule ip filter lan2fw ip saddr 10.9.9.2 counter accept\nnft add rule ip filter non_esiste counter accept\n' >> $R
+bash etc/init.d/firewallo.nft stop > /dev/null 2>&1
+bash etc/init.d/firewallo.nft start > out_ko 2>&1; nft list ruleset > rules_ko
+bash etc/init.d/firewallo.nft restart > out_restart 2>&1; nft list ruleset > rules_restart_ko
+# durante il restart il firewall non deve mai passare da aperto
+nft monitor > monitor & M=$!; sleep 0.5
+bash etc/init.d/firewallo.nft restart; sleep 0.5; kill $M
+# nft che non funziona: errore, e il firewall acceso resta com'è
+sed 's#command /usr/sbin/nft -c#false#' etc/init.d/firewallo.nft > rotto.nft
+bash rotto.nft start > out_rotto 2>&1; nft list ruleset > rules_rotto
+A
 save_after() { # caso backend: salva, poi ferma il firewall e prova a salvare di nuovo
     cat > "$W/$1/after.sh" <<A
 systemctl() { :; }
@@ -75,7 +95,7 @@ save_rules > save_stop 2>&1; echo \$? > save_stop.rc
 A
 }
 save_after vars nft
-load default nft & load debug nft & load baddns nft & load vars nft &
+load default nft & load debug nft & load baddns nft & load vars nft & load atomico nft &
 IPT_OK=no
 if command -v iptables >/dev/null; then
     IPT_OK=yes
@@ -99,6 +119,15 @@ check "DNS non valido: avviso" grep -q 'Invalid DNS address bad.dns' "$W/baddns/
 check "DNS non valido: SSH dalla LAN resta aperto" loaded baddns
 check "il limite DNS vale per i log, non per le richieste" bash -c "grep -qE 'ip daddr 8.8.8.8 udp dport 53 counter.*accept' '$W/default/rules' && ! grep 'limit rate' '$W/default/rules' | grep -q accept"
 check "nessuna regola accetta dalla porta 53 dei DNS" bash -c "! grep -v 127.0.0.1 '$W/default/rules' | grep -E 'sport (53|domain) '"
+echo "== Caricamento atomico"
+check "3 regole sbagliate: il firewall parte da fermo" grep -q 'hook input .*policy drop' "$W/atomico/rules_ko"
+check "3 regole sbagliate: tutte le altre caricate, comprese quelle vicine" cmp "$W/atomico/rules_giuste" "$W/atomico/rules_ko"
+check "3 regole sbagliate: scritte tutte e tre" bash -c "[ \$(grep -c 'WRONG RULE SKIPPED' '$W/atomico/out_ko') = 3 ] && grep -q 'SKIPPED: add rule ip filter lan2fw tcp dport { 80, 443' '$W/atomico/out_ko'"
+check "restart: stesse regole di start" cmp "$W/atomico/rules_ko" "$W/atomico/rules_restart_ko"
+check "restart: regole saltate scritte a schermo" bash -c "[ \$(grep -c 'WRONG RULE SKIPPED' '$W/atomico/out_restart') = 3 ]"
+check "restart dal menù: non passa da stop" bash -c "! sed -n '/^restart () {/,/^}/p' '$REPO/usr/sbin/firewallo' | grep -qw stop"
+check "restart: il firewall non si apre mai" bash -c "grep -q 'policy drop' '$W/atomico/monitor' && ! grep -E 'chain ip filter (INPUT|FORWARD|OUTPUT).*policy accept' '$W/atomico/monitor'"
+check "nft che non funziona: errore e regole di prima" bash -c "grep -q 'nft does not work' '$W/atomico/out_rotto' && cmp '$W/atomico/rules_ko' '$W/atomico/rules_rotto'"
 echo "== Regole scritte a mano"
 check "filter: regola con \$NFT caricata" grep -q 'comment "ESPLICITA"' "$W/vars/rules"
 check "nat: regola con \$NFT caricata" grep -q 'comment "CON_NFT"' "$W/vars/rules"

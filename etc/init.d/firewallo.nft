@@ -114,6 +114,72 @@ if [ -e /proc/sys/net/ipv4/conf/all/accept_source_route ] ; 	then
 fi
 
 
+#Le regole non si caricano una alla volta: si raccolgono in FILEREGOLE e nft le carica tutte insieme alla fine
+FILEREGOLE=$(mktemp)
+
+#Aggiunge una regola al file. Gli elenchi (nft list ...) si eseguono subito
+raccogli () {
+if [ "$1" = "list" ] ; then
+	command /usr/sbin/nft "$@"
+else
+	#La riga #REGOLA separa un comando dall'altro: serve a carica_regole per togliere solo quello sbagliato
+	printf '#REGOLA\n%s\n' "$*" >> $FILEREGOLE
+fi
+}
+
+#Da qui in poi nft, /usr/sbin/nft e $NFT chiamano raccogli
+nft () {
+raccogli "$@"
+}
+/usr/sbin/nft () {
+raccogli "$@"
+}
+
+#Esegue un file di configurazione qui dentro e non in una nuova bash, altrimenti non vedrebbe raccogli
+#Le parentesi tonde servono a non sporcare le variabili di start
+esegui () {
+(
+unset WANIF LANIF DMZIF
+source $DIRCONF/firewallo.conf
+source "$@"
+)
+}
+
+#Scrive le prime $1 regole di FILEREGOLE
+prime_regole () {
+awk -v n="$1" '/^#REGOLA$/ {c++} c <= n' $FILEREGOLE
+}
+
+#Controlla le regole prima di toccare il firewall, poi le carica tutte insieme.
+#Una regola sbagliata non ferma l'avvio: si toglie, si avvisa e si caricano tutte le altre.
+carica_regole () {
+local BUONE=0 ERRATA MEZZO ERRORE
+while ! command /usr/sbin/nft -c -f $FILEREGOLE 2> /dev/null ; do
+	#Cerco la prima regola sbagliata dividendo a metà: BUONE sono giuste, fino a ERRATA c'è l'errore
+	ERRATA=$(grep -c '^#REGOLA$' $FILEREGOLE)
+	while [ $((ERRATA - BUONE)) -gt 1 ] ; do
+		MEZZO=$(((ERRATA + BUONE) / 2))
+		if prime_regole $MEZZO | command /usr/sbin/nft -c -f - 2> /dev/null ; then
+			BUONE=$MEZZO
+		else
+			ERRATA=$MEZZO
+		fi
+	done
+	ERRORE=$(prime_regole $ERRATA | command /usr/sbin/nft -c -f - 2>&1 | grep -o 'Error: .*' | head -1)
+	#Le prime 5 creano tabella e catene di base: se falliscono il problema è nft, non una regola
+	if [ $ERRATA -le 5 ] ; then
+		echo "ERROR: nft does not work, rules not loaded. $ERRORE" >&2
+		return 1
+	fi
+	echo "WRONG RULE SKIPPED: $(awk -v n="$ERRATA" '/^#REGOLA$/ {c++ ; next} c == n' $FILEREGOLE)" >&2
+	echo "    $ERRORE" >&2
+	awk -v n="$ERRATA" '/^#REGOLA$/ {c++} c != n' $FILEREGOLE > $FILEREGOLE.ok
+	mv $FILEREGOLE.ok $FILEREGOLE
+	BUONE=$((ERRATA - 1))
+done
+command /usr/sbin/nft -f $FILEREGOLE
+}
+
 echo "Flushing policies and setting up new policies for chains...... "
 #Replica della struttura classica di iptables 
 $NFT "flush ruleset"
@@ -137,16 +203,16 @@ for CAT in $CHAINS ; do
 done
 
 #Setup Chain and conf in nat and mangle tables
-/bin/bash $DIRBIN/mangle/set.mangle
-/bin/bash $DIRBIN/nat/set.nat
+esegui $DIRBIN/mangle/set.mangle
+esegui $DIRBIN/nat/set.nat
 
 #Setup rules in nat and mangle tables
-run_conf $DIRCONF/mangle/firewallo.mangle
-run_conf $DIRCONF/nat/firewallo.nat
+esegui $DIRCONF/mangle/firewallo.mangle
+esegui $DIRCONF/nat/firewallo.nat
 
 #Setup dpi suricata rules
 if [ "$NFT" != "" ] ; then
-run_conf $DIRCONF/filter/dpi
+esegui $DIRCONF/filter/dpi
 fi
 
 ############################
@@ -349,13 +415,19 @@ if [ "$WARNING" != "" ] ; then
     $WARNING
     ">&2
 fi
-/bin/bash $DIRBIN/filter/set.filter "$DIRCONF/filter/$CAT0" "$DIRCONF/firewallo.conf" "$CAT0"
+esegui $DIRBIN/filter/set.filter "$DIRCONF/filter/$CAT0" "$DIRCONF/firewallo.conf" "$CAT0"
 done
 ###LOG DROP BY POLICY
 $NFT "add rule ip filter INPUT 		log prefix \"INPUT_DROP : \" 	flags all"
 $NFT "add rule ip filter FORWARD 	log prefix \"FORWARD_DROP : \" 	flags all"
 $NFT "add rule ip filter OUTPUT 	log prefix \"OUTPUT_DROP : \" 	flags all"
 ###LOG DROP BY POLICY
+carica_regole
+if [ "$?" != "0" ] ; then
+	rm -f $FILEREGOLE
+	return 1
+fi
+rm -f $FILEREGOLE
 echo "Firewall setting are finish...                                  ...OK"
 }
 
@@ -410,7 +482,9 @@ case "$1" in
 				#2> > assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
 				#questo per avere l'errore dentro status.log a terminale e anche su .check_error per il red_cross_check.
 	start "" > $LOGF 2> >(tee /tmp/.check_error >&1)
-	if [ "$?" = "0" ] ; then
+	ESITO=$?
+	wait $! #aspetto che tee abbia finito di scrivere gli errori
+	if [ "$ESITO" = "0" ] ; then
 	printf "... ok $(green_check_mark)\n"
 		#Controlla se ci sono errori nonostante lo start
 		CHECK=$(cat /tmp/.check_error)
@@ -420,6 +494,8 @@ case "$1" in
 		fi
 	else
 	printf "... error $(red_cross_mark)\n"
+		#Dico anche perché
+		color_text "red" "$(cat /tmp/.check_error)"
 	fi
 ;;
    'stop')
@@ -443,8 +519,8 @@ case "$1" in
 	fi
 ;;
     'restart')
-    $0 stop  >  $LOGF  2>&1
-    $0 start >> $LOGF  2>&1
+    #Niente stop prima: aprirebbe il firewall per un momento. Le regole nuove sostituiscono le vecchie in un colpo solo
+    $0 start
 ;;
     'reset')
 	printf "\nResetting firewall..."

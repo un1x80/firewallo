@@ -3,6 +3,12 @@
 Changes that matter to people who install and use Firewallo, newest first.
 The release notes on GitHub are taken from here.
 
+## 27.1 (in development)
+
+- nftables rules are now checked first and then loaded all together, in one step. A wrong rule no longer passes
+  unnoticed: it is skipped and shown with its error (`WRONG RULE SKIPPED`), and all the others are loaded.
+- `restart` and `saveconf` no longer open the firewall while they reload the rules, and `restart` shows the errors.
+
 ## 24.9.2 (in testing)
 
 The test versions are numbered 24.9.1.11~test1, ~test2 and so on. The final release is 24.9.2 because it changes
