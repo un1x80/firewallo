@@ -3,7 +3,10 @@
 Changes that matter to people who install and use Firewallo, newest first.
 The release notes on GitHub are taken from here.
 
-## 24.9.1.11 (in testing)
+## 24.9.2 (in testing)
+
+The test versions are numbered 24.9.1.11~test1, ~test2 and so on. The final release is 24.9.2 because it changes
+more than a small fix: there will be no 24.9.1.11 release. **This is the last version that supports iptables**: the next one is nftables only.
 
 ### 24.9.1.11~test3 (not released yet)
 
