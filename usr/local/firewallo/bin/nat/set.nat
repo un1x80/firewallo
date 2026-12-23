@@ -16,7 +16,6 @@
 # along with this program; if not, see <http://www.gnu.org/licenses/>.
 #set.nat
 source /etc/firewallo/firewallo.conf
-if [ "$NFT" != "" ] ; then 
 
 $NFT "add table ip nat"
 $NFT "add chain ip nat PREROUTING { type nat hook prerouting priority -100; policy accept; }"
@@ -30,11 +29,3 @@ for range in ${LANRANGE[*]}; do
 	done
 done
 
-elif [ "$IPT" != "" ] ; then 
-for range in ${LANRANGE[*]}; do
-	 for wanif in ${WANIF[*]} ; do
-     $IPT -t nat -A POSTROUTING -s $range -o $wanif -j MASQUERADE
-	done
-done
-	
-fi

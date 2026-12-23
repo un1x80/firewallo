@@ -5,6 +5,9 @@ The release notes on GitHub are taken from here.
 
 ## 27.1 (in development)
 
+- **iptables is no longer supported: nftables only.** If `firewallo.conf` is set to iptables the package refuses to
+  install before changing anything: stay on 24.9.2, or switch to nftables first (menu `nft-iptables`).
+  Your own rules written with `iptables` or `$IPT` must be converted by hand.
 - nftables rules are now checked first and then loaded all together, in one step. A wrong rule no longer passes
   unnoticed: it is skipped and shown with its error (`WRONG RULE SKIPPED`), and all the others are loaded.
 - `restart` and `saveconf` no longer open the firewall while they reload the rules, and `restart` shows the errors.

@@ -12,9 +12,8 @@ SRC_PORT_PROMPT="Inserisci la porta sorgente (e.g., 1024:20000, 80 or 'any' or E
 DST_ADDR_PROMPT="Inserisci l'indirizzo di destinazione (es. 192.168.10.1/32):"
 DST_PORT_PROMPT="Inserisci la porta di destinazione (e.g., 1024:20000, 80 or 'any' or ENTER):"
 ACTION_PROMPT="Inserisci l'azione (ACCEPT, DROP, REJECT):"
-IPT_RULE_MSG="Regola iptables:"
 NFT_RULE_MSG="Regola nftables:"
-INT_ERROR_MSG="Errore interno: NFT o IPT non sono impostati!"
+INT_ERROR_MSG="Errore interno: NFT non è impostato in firewallo.conf!"
 #13raw
 
 ##Magic_nat_postrouting
@@ -48,8 +47,6 @@ COMMENT_PROMPT="Inserisci il commento alla regola:"
 INVALID_DEST_IP_FORMAT="Indirizzo IP di destinazione non valido."
 INVALID_DEST_PORT_FORMAT="Numero di porta di destinazione non valido."
 INVALID_COMMENT_FORMAT="La stringa contiene caratteri non validi."
-DNAT_CONFIG_SUCCESS="Configurazione DNAT completata con successo in iptables."
-DNAT_CONFIG_ERROR="Errore nella configurazione del DNAT in iptables."
 NFT_DNAT_CONFIG_SUCCESS="Configurazione DNAT completata con successo in nftables."
 NFT_DNAT_CONFIG_ERROR="Errore nella configurazione del DNAT in nftables."
 INVALID_SADDR="Formato dell'indirizzo di origine non valido. Per favore riprova."
@@ -63,8 +60,6 @@ INVALID_TCP_UDP_CHOICE="Scelta non valida. Per favore, inserisci 1 per TCP o 2 p
 #25raw
 
 #firewallo
-SAVECONF_IPT_NFT="Salva la conf di iptables in /etc/iptables/rules.v4 e lo abilità in startup"
-SELECT_IPT_OR_NFT="SELEZIONA IPTABLES O NFTABLES"
 #2raw 
 
 #Logs
@@ -124,7 +119,7 @@ CONF_IF_DOWN="firewallo.conf: interfacce non presenti ora (normale per ppp/tun/w
 CONF_IF_TWICE="firewallo.conf: interfacce in più di una zona:"
 CONF_BAD_RANGE="firewallo.conf: reti scritte male in LANRANGE/DMZRANGE:"
 CONF_NO_BACKEND="firewallo.conf: il programma indicato non esiste:"
-CONF_NO_BACKEND_SET="firewallo.conf: manca NFT= o IPT=."
+CONF_NO_BACKEND_SET="firewallo.conf: manca NFT=/usr/sbin/nft (iptables non è più supportato)."
 CONF_OLD_VERS="firewallo.conf: la riga VERS= non serve più (la versione è in /usr/local/firewallo/lib/version), puoi toglierla."
 CONF_DPKG_DIST="File nuovi del pacchetto da confrontare con i tuoi (diff), poi cancellarli:"
 #dpi
@@ -156,5 +151,4 @@ DPI_RULES_PS3="Numero della regola da togliere, 0 per uscire: "
 DPI_RULE_REMOVED="Regola tolta:"
 DPI_APPLIED_NOW="Regola applicata. Per tenerla al riavvio: saveconf."
 DPI_OFFER_LAN="Mandare a Suricata il traffico della LAN verso internet (e bloccare QUIC)?"
-DPI_NEED_NFT="DPI: serve nftables. Con iptables il traffico non arriva a Suricata e i blocchi non hanno effetto."
 DPI_EXPERIMENTAL="SPERIMENTALE: blocca per nome del sito e per protocollo. Si aggira con DNS cifrato, ECH o VPN."

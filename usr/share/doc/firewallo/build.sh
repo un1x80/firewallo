@@ -88,7 +88,6 @@ install_if_not_present() {
 # Installazione dei pacchetti necessari
 if [ "$TYPE" != "batch" ] ; then
 install_if_not_present git
-install_if_not_present iptables
 install_if_not_present nftables
 install_if_not_present dpkg-dev
 install_if_not_present tar
@@ -148,11 +147,11 @@ Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: all
-Depends: bash (>= 4.0), coreutils, iptables, nftables, nano
+Depends: bash (>= 4.0), coreutils, nftables, nano
 Recommends: suricata
 Maintainer: Matteo Fioriti <fioritim@gmail.com>
-Description: Firewallo is a firewall manager for Debian GNU/Linux that uses iptables or nftables.
- Questo pacchetto include un sistema di gestione del firewall basato su iptables e nftables.
+Description: Firewallo is a firewall manager for Debian GNU/Linux based on nftables.
+ Questo pacchetto include un sistema di gestione del firewall basato su nftables.
 EOF
 
 # Aggiungi i percorsi dei file di configurazione al file conffiles
@@ -166,6 +165,20 @@ done
 # Copia delle directory etc e usr dal repository clonato
 cp -r $SRC_DIR/etc $PKG_DIR/
 cp -r $SRC_DIR/usr $PKG_DIR/
+
+# preinst: con una configurazione per iptables ci si ferma prima di cambiare qualsiasi file
+cat <<'EOF' > $PKG_DIR/DEBIAN/preinst
+#!/bin/bash
+CONF="${DPKG_ROOT:-}/etc/firewallo/firewallo.conf"
+if [ -f "$CONF" ] && bash -c '. "$1" ; [ "$NFT" = "" ] && [ "$IPT" != "" ]' preinst "$CONF" >/dev/null 2>&1 ; then
+  echo "firewallo: this version supports nftables only, but $CONF is set to iptables."
+  echo "firewallo: nothing was changed. Stay on version 24.9.2, or first switch to nftables:"
+  echo "firewallo: menu nft-iptables -> nftables, convert your own iptables rules, start, saveconf. Then upgrade."
+  exit 1
+fi
+exit 0
+EOF
+chmod 0755 $PKG_DIR/DEBIAN/preinst
 
 # Creazione dello script postinst per la configurazione post-installazione
 cat <<'EOF' > $PKG_DIR/DEBIAN/postinst

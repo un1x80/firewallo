@@ -34,10 +34,8 @@ prepare() {
         -e "s|/usr/local/firewallo|$d/usr/local/firewallo|g" -e "s|/etc/firewallo|$d/etc/firewallo|g" -e "s|/tmp/\.check_error|$d/check_error|g"
 }
 set_conf() { sed -i "s|^$2=.*|$2=\"$3\"|" "$W/$1/etc/firewallo/firewallo.conf"; }
-use_iptables() { sed -i '/^#\?\(IPT\|NFT\)=/d' "$W/$1/etc/firewallo/firewallo.conf"; echo 'IPT="/sbin/iptables"' >> "$W/$1/etc/firewallo/firewallo.conf"; }
 load() { # caso backend
     local d=$W/$1 dump="nft list ruleset"
-    [ "$2" = iptables ] && dump="iptables-save"
     timeout 120 unshare -rn bash -c "cd '$d'; bash etc/init.d/firewallo.$2 start > out 2>&1; $dump > rules 2> dump_err; [ ! -f after.sh ] || bash after.sh; $dump > rules_after 2>/dev/null"
 }
 
@@ -82,12 +80,14 @@ bash etc/init.d/firewallo.nft restart; sleep 0.5; kill $M
 # nft che non funziona: errore, e il firewall acceso resta com'è
 sed 's#command /usr/sbin/nft -c#false#' etc/init.d/firewallo.nft > rotto.nft
 bash rotto.nft start > out_rotto 2>&1; nft list ruleset > rules_rotto
+sed -i 's|^NFT=.*|IPT="/sbin/iptables"|' etc/firewallo/firewallo.conf
+bash etc/init.d/firewallo.nft start > out_ipt 2>&1; echo $? > ipt.rc; nft list ruleset > rules_ipt
 A
 save_after() { # caso backend: salva, poi ferma il firewall e prova a salvare di nuovo
     cat > "$W/$1/after.sh" <<A
 systemctl() { :; }
 . usr/local/firewallo/lib/firewallo.lib
-NFT_SAVED=\$PWD/saved IPT_SAVED=\$PWD/saved IPT_UNIT=\$PWD/unit
+NFT_SAVED=\$PWD/saved
 save_rules > save_ok 2>&1; echo \$? > save_ok.rc
 cp saved saved_running
 bash etc/init.d/firewallo.$2 stop > /dev/null 2>&1
@@ -96,19 +96,11 @@ A
 }
 save_after vars nft
 load default nft & load debug nft & load baddns nft & load vars nft & load atomico nft &
-IPT_OK=no
-if command -v iptables >/dev/null; then
-    IPT_OK=yes
-    prepare ipt; use_iptables ipt; set_conf ipt DNS2 bad.dns
-    printf '\n$IPT -A lan2fw -s 10.9.9.9 -p tcp --dport 443 -m comment --comment ESPLICITA -j ACCEPT\n' >> "$W/ipt/etc/firewallo/filter/lan2fw"
-    save_after ipt iptables
-    load ipt iptables &
-fi
 wait
 
 loaded() { # caso: policy DROP e SSH dalla LAN presenti
     local r=$W/$1/rules
-    { grep -q 'hook input .*policy drop' "$r" || grep -q '^:INPUT DROP' "$r"; } && grep -q 'ACCEPTED tcp 22 lan2fw' "$r"
+    grep -q 'hook input .*policy drop' "$r" && grep -q 'ACCEPTED tcp 22 lan2fw' "$r"
 }
 echo "== Regole nftables"
 check "configurazione predefinita caricata" loaded default
@@ -163,11 +155,6 @@ timeout 30 unshare -rn bash -c '. "$1" >/dev/null 2>&1; NFT=nft DPI_FILE=$2
 bash -c '. "$1" >/dev/null 2>&1; NFT=nft DPI_FILE=$2; dpi_rule_add "$(dpi_rule 10.0.0.0/8 0.0.0.0/0 tcp any 443 SPENTO)"; echo $? > $2.off.rc' x "$L" "$S/dpi_live"
 check "regola DPI applicata subito al firewall acceso" bash -c "[ \$(cat '$S/dpi_live.rc') = 0 ] && grep -q 'jump dpi comment \"DPI_LAN_1\"' '$S/dpi_live.nft' && grep -q 'reject comment \"DPI_LAN_1_QUIC\"' '$S/dpi_live.nft'"
 check "firewall spento: regola solo nel file" bash -c "[ \$(cat '$S/dpi_live.off.rc') = 1 ] && grep -q '^#regole\$' '$S/dpi_live' && [ \"\$(grep -c '^#COMMENT:' '$S/dpi_live')\" = 2 ]"
-lib 'NFT= IPT=/sbin/iptables; dpi_need_nft </dev/null; echo $?' > "$S/need_ipt"
-lib 'NFT=/usr/sbin/nft IPT=; dpi_need_nft </dev/null; echo $?' > "$S/need_nft"
-check "menù DPI con iptables: avviso e stop" bash -c "grep -q nftables '$S/need_ipt' && [ \"\$(tail -1 '$S/need_ipt')\" = 1 ]"
-check "menù DPI con nftables: nessun avviso" bash -c "[ \"\$(cat '$S/need_nft')\" = 0 ]"
-check "menù DPI: i due wizard passano dal controllo" bash -c "[ \$(grep -cE 'dpi_need_nft && .*magic_(suricata|dpi).sh' '$REPO/usr/sbin/firewallo') = 2 ]"
 lib 'suricata_block Facebook; suricata_block Facebook; suricata_block DNS'
 check "Facebook: dominio intero e sottodomini, non notfacebook.com" grep -qF 'tls.sni; dotprefix; content:".facebook.com"; nocase; endswith; sid:1000001;' "$S/block.rules"
 check "anche gli altri domini del servizio (fbcdn.net)" grep -qF 'content:".fbcdn.net"' "$S/block.rules"
@@ -192,16 +179,10 @@ saved_ok() { # caso testo_atteso
 echo "== Salvataggio per il boot (save_rules)"
 check "nftables: il file inizia con flush ruleset" bash -c "[ \"\$(sed -n 2p '$W/vars/saved')\" = 'flush ruleset' ]"
 check "nftables: regole attive salvate, file intatto dopo lo stop" saved_ok vars 'comment "ESPLICITA"'
-if [ $IPT_OK = yes ]; then
-    echo "== Regole iptables"
-    check "caricate anche con un DNS non valido" loaded ipt
-    check "nessuna regola accetta dalla porta 53 dei DNS" bash -c "[ -s '$W/ipt/rules' ] && ! grep -E -- '--sport 53 ' '$W/ipt/rules'"
-    check "filter: regola con \$IPT caricata" grep -q 'ESPLICITA' "$W/ipt/rules"
-    check "save_rules: salvate, file intatto dopo lo stop" saved_ok ipt 'ESPLICITA'
-    check "save_rules: servizio di avvio scritto" grep -q 'iptables-restore < /etc/iptables/rules.v4' "$W/ipt/unit"
-else
-    echo "== Regole iptables: SALTATE (iptables non installato)"
-fi
+echo "== Solo nftables"
+check "configurazione per iptables: start rifiuta e lascia le regole attive" bash -c "[ \$(cat '$W/atomico/ipt.rc') = 1 ] && grep -q 'no longer supported' '$W/atomico/out_ipt' && cmp '$W/atomico/rules_ko' '$W/atomico/rules_ipt'"
+senza_iptables() { ! grep -rnE '(^|[^a-z-])ip6?tables(-save|-restore)? +-|\$\{?IPT\b' "$REPO/etc/init.d" "$REPO/usr/sbin" "$REPO/usr/local/firewallo/bin" "$REPO/usr/local/firewallo/lib" "$REPO/usr/local/firewallo/ansible"; }
+check "nessun comando iptables rimasto nel programma" senza_iptables
 
 echo "== Aggiunta regole (filter_parser.sh)"
 is() { [ "$(cat "$W/default/$1.rc" 2>/dev/null)" = "$2" ]; }
@@ -270,12 +251,21 @@ else
     }
     KEEP_CONF="--force-confdef --force-confold"
     touch "$W/root_vecchia.mod_yaml"
-    upgrade vecchia vecchia $KEEP_CONF & upgrade senza senza $KEEP_CONF & upgrade prev prev & wait
+    # configurazione per iptables: l'aggiornamento si deve rifiutare senza toccare niente
+    rifiuto() {
+        local r=$W/root_ipt; mkdir -p "$r/var/lib/dpkg/updates" "$r/var/lib/dpkg/info"; touch "$r/var/lib/dpkg/status"
+        inst "$r" "$W/prev.deb" || return
+        sed -i 's|^NFT=.*|IPT="/sbin/iptables"|' "$r/etc/firewallo/firewallo.conf"
+        (cd "$r" && find etc usr -type f -exec md5sum {} +) > "$r.md5"
+        inst "$r" "$W/nuova.deb" $KEEP_CONF; echo $? > "$r.rc"
+    }
+    rifiuto & upgrade vecchia vecchia $KEEP_CONF & upgrade senza senza $KEEP_CONF & upgrade prev prev & wait
     kept() { [ "$(cat "$W/root_$1.rc")" = 0 ] && (cd "$W/root_$1/etc/firewallo" && md5sum -c "$W/root_$1.md5"); }
     check "da versione vecchia: configurazioni intatte" kept vecchia
     check "da pacchetto del vecchio Ansible: configurazioni intatte" kept senza
     check "cambia solo il programma: nessuna domanda" kept prev
     check "il programma è quello nuovo ($VERS)" grep -q "\"$VERS\"" "$W/root_vecchia/usr/local/firewallo/lib/version"
+    check "configurazione per iptables: aggiornamento rifiutato, niente cambiato" bash -c "[ \$(cat '$W/root_ipt.rc') != 0 ] && grep -q 'nothing was changed' '$W/root_ipt.log' && cd '$W/root_ipt' && md5sum --quiet -c '$W/root_ipt.md5'"
     check "suricata.yaml modificato: conservato" grep -q MIO_YAML "$W/root_vecchia/etc/suricata/suricata.yaml"
     check "suricata raccomandato, non obbligatorio" bash -c "dpkg-deb -f '$W/nuova.deb' Recommends | grep -qw suricata && ! dpkg-deb -f '$W/nuova.deb' Depends | grep -qw suricata"
     check "block.rules creato all'installazione" test -s "$W/root_senza/etc/suricata/rules/block.rules"

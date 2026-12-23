@@ -12,9 +12,8 @@ SRC_PORT_PROMPT="Enter the source port (e.g., 1024:20000, 80 or 'any' or ENTER):
 DST_ADDR_PROMPT="Enter the destination address (e.g., 192.168.10.1/32):"
 DST_PORT_PROMPT="Enter the destination port (e.g., 1024:20000, 80 or 'any' or ENTER):"
 ACTION_PROMPT="Enter the action (ACCEPT, DROP, REJECT):"
-IPT_RULE_MSG="iptables rule:"
 NFT_RULE_MSG="nftables rule:"
-INT_ERROR_MSG="Internal error: NFT or IPT not set!"
+INT_ERROR_MSG="Internal error: NFT is not set in firewallo.conf!"
 #13raw
 
 #Magic_nat_postrouting
@@ -48,8 +47,6 @@ COMMENT_PROMPT="Enter the comment for the rule:"
 INVALID_DEST_IP_FORMAT="Invalid destination IP address."
 INVALID_DEST_PORT_FORMAT="Invalid destination port number."
 INVALID_COMMENT_FORMAT="The string contains invalid characters."
-DNAT_CONFIG_SUCCESS="DNAT configuration successfully completed in iptables."
-DNAT_CONFIG_ERROR="Error in DNAT configuration in iptables."
 NFT_DNAT_CONFIG_SUCCESS="DNAT configuration successfully completed in nftables."
 NFT_DNAT_CONFIG_ERROR="Error in DNAT configuration in nftables."
 INVALID_SADDR="Invalid address format. Please try again."
@@ -63,8 +60,6 @@ INVALID_TCP_UDP_CHOICE="Invalid Choice. Insert 1 for TCP or 2 for UDP."
 #25raw
 
 #firewallo
-SAVECONF_IPT_NFT="Save Conf di IPTABLES to /etc/iptables/rules.v4 and enable it at startup."
-SELECT_IPT_OR_NFT="SELECT IPTABLES OR NFTABLES"
 #2raw
 
 #Logs
@@ -125,7 +120,7 @@ CONF_IF_DOWN="firewallo.conf: interfaces not present now (normal for ppp/tun/wg 
 CONF_IF_TWICE="firewallo.conf: interfaces in more than one zone:"
 CONF_BAD_RANGE="firewallo.conf: malformed networks in LANRANGE/DMZRANGE:"
 CONF_NO_BACKEND="firewallo.conf: the program does not exist:"
-CONF_NO_BACKEND_SET="firewallo.conf: NFT= or IPT= is missing."
+CONF_NO_BACKEND_SET="firewallo.conf: NFT=/usr/sbin/nft is missing (iptables is no longer supported)."
 CONF_OLD_VERS="firewallo.conf: the VERS= line is no longer used (the version is in /usr/local/firewallo/lib/version), you can remove it."
 CONF_DPKG_DIST="New package files to compare with yours (diff), then delete:"
 #dpi
@@ -157,5 +152,4 @@ DPI_RULES_PS3="Number of the rule to remove, 0 to exit: "
 DPI_RULE_REMOVED="Rule removed:"
 DPI_APPLIED_NOW="Rule applied. To keep it after a reboot: saveconf."
 DPI_OFFER_LAN="Send LAN traffic to the internet through Suricata (and block QUIC)?"
-DPI_NEED_NFT="DPI: nftables is required. With iptables no traffic reaches Suricata and the blocks have no effect."
 DPI_EXPERIMENTAL="EXPERIMENTAL: blocks by site name and protocol. DNS over HTTPS, ECH or a VPN can get around it."

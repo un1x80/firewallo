@@ -108,21 +108,13 @@ route  () {
 #Funzione di start di Firewallo
 start () {
 check_process_firewallo || exit 1 ;
-if  [ "$NFT" != "" ] ; then
 /etc/init.d/firewallo.nft start
-elif [ "$IPT" != "" ]  ; then
-/etc/init.d/firewallo.iptables start
-fi
 }
 
 #Funzione di stop di Firewallo
 stop () {
 check_process_firewallo || exit 1 ;
-if  [ "$NFT" != "" ] ; then
 /etc/init.d/firewallo.nft stop
-elif [ "$IPT" != "" ] ; then
-/etc/init.d/firewallo.iptables stop
-fi
 
 }
 
@@ -135,11 +127,7 @@ start
 #Funzione di reset 
 reset () {
 check_process_firewallo || exit 1 ;
-if  [ "$NFT" != "" ] ; then
 /etc/init.d/firewallo.nft reset
-elif [ "$IPT" != "" ] ; then
-/etc/init.d/firewallo.iptables reset
-fi
 }
 #Funzione di visualizzazione dello status
 status () {
@@ -148,81 +136,18 @@ less $DIRCONF/status.log
 
 #Funzione di list delle regole 
 rules () {
-if [ "$IPT" != "" ]  ;then
-	$IPT -t filter 	-L -vn > .filter
-	$IPT -t nat 	-L -vn > .nat
-	$IPT -t mangle 	-L -vn > .mangle
-elif [ "$NFT" != "" ] ; then
-	$NFT list ruleset > .ruleset
-fi
-
-if [ -e .filter ] ; then
-	echo "##############IPTABLES RULES##################"
-	cat .filter .nat .mangle | less
-fi
-if [ -e .ruleset ]  ; then
-	echo "#################NFT RULESET##################"
-	cat .ruleset | less
-fi
-
-rm .filter .nat .mangle .ruleset 2>/dev/null
+{ echo "#################NFT RULESET##################" ; $NFT list ruleset ; } | less
 main
-
-#done
 }
 
-#Funzione di salvataggio della configurazione di iptables/nftables ed enable del servizio su systemd
+#Funzione di salvataggio delle regole ed enable del servizio su systemd
 saveconf () {
 restart #Mi assicuro che il firewall sia startato se no che regole salvo.
-if [ "$IPT" != "" ] ; then
-	echo "$SAVECONF_IPT_NFT"
-elif [ "$NFT" != "" ] ; then
-	echo "Save Conf to /etc/nftables.conf and enable nftables at startup."
-fi
+echo "Save Conf to /etc/nftables.conf and enable nftables at startup."
 save_rules
 echo "Press Any key to continue ...."
 read OK
 }
-
-#Scrive in firewallo.conf il backend scelto, togliendo le righe IPT/NFT esistenti (anche commentate)
-set_backend () {
-	sed -i -E '/^[[:space:]]*#?[[:space:]]*(IPT|NFT)=/d' "$DIRCONF/firewallo.conf"
-	sed -i '$a\' "$DIRCONF/firewallo.conf" #garantisce l'a capo finale
-	echo "$1=\"$2\"" >> "$DIRCONF/firewallo.conf"
-}
-
-#Funzione di switch del backend nft/iptables
-nftiptables () {
-echo "$SELECT_IPT_OR_NFT"
-MENU1="iptables nftables"
-opt1=""
-select opt1 in $MENU1 ; do
-        if [ "$opt1" = "nftables" ] ; then #se selezioni nft
-        export IPT=""; #Svuoto IPT
-		export NFT="/usr/sbin/nft" #Setto NFT
-        /etc/init.d/firewallo.iptables reset # Elimino tutte le regole
-		set_backend NFT /usr/sbin/nft #Aggiorno firewallo.conf
-		update-alternatives --set iptables /usr/sbin/iptables-nft
-		systemctl enable nftables.service
-        echo "Press Any key to continue ...."
-        read OK
-		return
-        elif [ "$opt1" = "iptables" ] ; then #Se selezioni iptables
-        export NFT=""; #Svuoto NFT
-		export IPT="/sbin/iptables" #Setto iptables
-        /etc/init.d/firewallo.nft reset # Elimino tutte le regole
-		set_backend IPT /sbin/iptables #Aggiorno firewallo.conf
-		update-alternatives --set iptables /usr/sbin/iptables-legacy
-		systemctl disable nftables.service
-		systemctl enable  iptables-restore.service
-		echo "Press Any key to continue ...."
-        read OK
-        return
-        fi
-done
-}
-
-
 
 # Funzione per monitorare i log con Ctrl+C che uccide solo journalctl
 log_filter () { 
@@ -296,7 +221,6 @@ function show_menu {
     echo "2) Network dpi Filter (traffic sent to Suricata)"
     echo "3) Network dpi rules: list and remove"
     echo "q) Exit"
-    [ "$NFT" != "" ] || echo "(DPI: nftables only)"
     echo "======================================"
     echo -n "Select an option: "
 }
@@ -307,11 +231,11 @@ function show_menu {
 #}
 
 function suricata_wizard {
-    dpi_need_nft && $DIRBIN/wiz/magic_suricata.sh ;
+    $DIRBIN/wiz/magic_suricata.sh ;
 }
 
 function dpi_wizard {
-    dpi_need_nft && $DIRBIN/wiz/magic_dpi.sh ;
+    $DIRBIN/wiz/magic_dpi.sh ;
 }
 
 #Elenco delle regole di filter/dpi, con rimozione
@@ -510,12 +434,9 @@ echo "EDITOR: $EDITOR --- MENU MAIN ---"
 save_status
 check_conf
 dpi_status
-if [[ "$NFT" = "" && "$IPT" = "" ]] ;then
-	echo "INTERNAL ERROR: You must set Backend select iptables o nftables"
-fi
 
 #Opzioni del menu
-MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf nft-iptables logs export_conf restore_conf exit"
+MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf exit"
 select opt in $MENU ; do 
 	if [ "$opt" = "networking" ] ; then
 		networking ;  main
@@ -545,8 +466,6 @@ select opt in $MENU ; do
         rules ; main
     elif [ "$opt" = "saveconf" ] ; then
         saveconf ; main
-    elif [ "$opt" = "nft-iptables" ] ; then
-        nftiptables ; main
 	elif [ "$opt" = "logs" ] ; then
         logs ; main
 	elif [ "$opt" = "networkdpi-experimental" ] ; then

@@ -1,26 +1,13 @@
 ---
 # Avvia Firewallo con rete di sicurezza: se le nuove regole chiudono fuori Ansible,
 # dopo rollback_seconds il server rimette da solo le regole precedenti.
-- name: Leggere il backend impostato in firewallo.conf
-  ansible.builtin.shell:
-    cmd: |
-      . /etc/firewallo/firewallo.conf
-      if [ -n "$NFT" ]; then echo nft; elif [ -n "$IPT" ]; then echo iptables; else exit 1; fi
-    executable: /bin/bash
-  register: fw_backend
-  changed_when: false
-
 - name: Salvare le regole attuali
   ansible.builtin.shell:
     cmd: |
       set -e
       umask 077
       mkdir -p /var/lib/firewallo
-      if [ "{{ fw_backend.stdout }}" = nft ]; then
-        { echo "flush ruleset"; nft list ruleset; } > /var/lib/firewallo/rollback.rules
-      else
-        iptables-save > /var/lib/firewallo/rollback.rules
-      fi
+      { echo "flush ruleset"; nft list ruleset; } > /var/lib/firewallo/rollback.rules
     executable: /bin/bash
   changed_when: false
 
@@ -38,11 +25,11 @@
       - "--on-active={{ rollback_seconds | default(180) }}"
       - /bin/sh
       - -c
-      - "{{ 'nft -f' if fw_backend.stdout == 'nft' else 'iptables-restore' }} /var/lib/firewallo/rollback.rules"
+      - "nft -f /var/lib/firewallo/rollback.rules"
   changed_when: true
 
 - name: Avviare Firewallo
-  ansible.builtin.command: "/etc/init.d/firewallo.{{ fw_backend.stdout }} start"
+  ansible.builtin.command: /etc/init.d/firewallo.nft start
   register: fw_start
   changed_when: true
   failed_when: fw_start.rc != 0 or 'configuration errors' in fw_start.stdout
@@ -51,13 +38,8 @@
   ansible.builtin.shell:
     cmd: |
       set -eo pipefail
-      if [ "{{ fw_backend.stdout }}" = nft ]; then
-        nft list chain ip filter INPUT | grep "policy drop"
-        nft list chain ip filter INPUT | grep "jump lan2fw"
-      else
-        iptables -S INPUT | grep -- "-P INPUT DROP"
-        iptables -S INPUT | grep -- "-j lan2fw"
-      fi
+      nft list chain ip filter INPUT | grep "policy drop"
+      nft list chain ip filter INPUT | grep "jump lan2fw"
     executable: /bin/bash
   changed_when: false
 

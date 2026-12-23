@@ -73,47 +73,15 @@ add_dns_rules_nft() {
     $NFT "add rule ip filter dnserv ip daddr $dns udp dport 53 limit rate 10/minute log prefix \"ACCEPT dnserv $dns :\""
     $NFT "add rule ip filter dnserv ip daddr $dns udp dport 53 counter accept"
 }
-# Funzione per aggiungere regole DNS in iptables mode
-add_dns_rules_ipt() {
-# Variabile DNS
-local dns=$1
-
-# Regole TCP dport 53
-iptables -A INPUT -s $dns -p tcp --dport 53 -m limit --limit 10/minute --limit-burst 10 -j LOG --log-prefix "ACCEPT dnserv $dns : "
-iptables -A INPUT -s $dns -p tcp --dport 53 -j ACCEPT
-
-iptables -A INPUT -d $dns -p tcp --dport 53 -m limit --limit 10/minute --limit-burst 10 -j LOG --log-prefix "ACCEPT dnserv $dns : "
-iptables -A INPUT -d $dns -p tcp --dport 53 -j ACCEPT
-
-# Regole UDP dport 53
-iptables -A INPUT -s $dns -p udp --dport 53 -m limit --limit 10/minute --limit-burst 10 -j LOG --log-prefix "ACCEPT dnserv $dns : "
-iptables -A INPUT -s $dns -p udp --dport 53 -j ACCEPT
-
-iptables -A INPUT -d $dns -p udp --dport 53 -m limit --limit 10/minute --limit-burst 10 -j LOG --log-prefix "ACCEPT dnserv $dns : "
-iptables -A INPUT -d $dns -p udp --dport 53 -j ACCEPT
-}
 check_process_firewallo(){
-if  [ "$NFT" != "" ] ; then
 CHECK_START_NFT=$(ps ax | grep [f]irewallo.nft)
-        if [ "$CHECK_START_NFT" = "" ] ; then
-            return 0
-        else
-            # Estrazione del PID dal comando ps
-            PID=$(echo "$CHECK_START_NFT" | awk '{print $1}')
-            color_text "red" "ERROR: There is another firewallo start|stop|restart process. KEEP CALM WAIT !!!  \n If you think this is in deadlock state kill this PID: $PID"
-            return 1
-        fi
-
-elif [ "$IPT" != "" ]  ; then
-CHECK_START_IPT=$(ps ax | grep [f]irewallo.iptables)
-        if [ "$CHECK_START_IPT" = "" ] ; then
-	    return 0
-        else
-   	    # Estrazione del PID dal comando ps
-            PID=$(echo "$CHECK_START_IPT" | awk '{print $1}')
-            color_text "red" "ERROR: There is another firewallo start|stop|restart process. KEEP CALM WAIT !!!  \n If you think this is in deadlock state kill this PID: $PID"
-            return 1
-   	fi
+if [ "$CHECK_START_NFT" = "" ] ; then
+    return 0
+else
+    # Estrazione del PID dal comando ps
+    PID=$(echo "$CHECK_START_NFT" | awk '{print $1}')
+    color_text "red" "ERROR: There is another firewallo start|stop|restart process. KEEP CALM WAIT !!!  \n If you think this is in deadlock state kill this PID: $PID"
+    return 1
 fi
 }
 
@@ -121,26 +89,18 @@ fi
 rules_normalize () {
 sed -E -e '/^[[:space:]]*(#|flush ruleset[[:space:]]*$|$)/d' \
        -e 's/counter packets [0-9]+ bytes [0-9]+/counter/g' \
-       -e 's/ expires [0-9dhms]+//g' \
-       -e 's/^(:[^ ]+ [^ ]+) \[[0-9]+:[0-9]+\]$/\1/'
+       -e 's/ expires [0-9dhms]+//g'
 }
 
 #Dice se le regole attive sono quelle che "saveconf" fa caricare al boot.
-#Ritorna 0 se c'è da salvare, 1 se no. NFT_SAVED e IPT_SAVED servono ai test.
+#Ritorna 0 se c'è da salvare, 1 se no. NFT_SAVED serve ai test.
 save_status () {
 local saved service running pending=1
-if [ "$NFT" != "" ] ; then
-	saved=${NFT_SAVED:-/etc/nftables.conf} ; service=nftables.service
-	running=$($NFT list ruleset 2>/dev/null | rules_normalize)
-	#Dopo stop/reset INPUT resta con policy accept: il firewall è aperto, non va salvato
-	$NFT list chain ip filter INPUT 2>/dev/null | grep -q 'policy drop' || running=""
-elif [ "$IPT" != "" ] ; then
-	saved=${IPT_SAVED:-/etc/iptables/rules.v4} ; service=iptables-restore.service
-	running=$(${IPT}-save 2>/dev/null | rules_normalize)
-	$IPT -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP' || running=""
-else
-	return 1
-fi
+[ "$NFT" != "" ] || return 1
+saved=${NFT_SAVED:-/etc/nftables.conf} ; service=nftables.service
+running=$($NFT list ruleset 2>/dev/null | rules_normalize)
+#Dopo stop/reset INPUT resta con policy accept: il firewall è aperto, non va salvato
+$NFT list chain ip filter INPUT 2>/dev/null | grep -q 'policy drop' || running=""
 
 if [ "$running" = "" ] ; then
 	color_text "yellow" "${SAVE_FW_STOPPED:-Firewall fermo (tutto aperto): al boot si caricano le regole salvate.}"
@@ -170,62 +130,25 @@ fi
 return $pending
 }
 
-#Esegue un file di configurazione (nat, mangle, dpi) con firewallo.conf già caricato:
-#così dentro valgono $NFT, $IPT, $LANRANGE, $DMZRANGE... oltre a WANIF_x, LANIF_x, DMZIF_x, VPNIF_x
-run_conf () {
-/bin/bash -c 'source "$1" ; source "$2"' firewallo "$DIRCONF/firewallo.conf" "$1"
-}
-
-#Salva le regole attive come regole di avvio (nftables.service o iptables-restore.service).
+#Salva le regole attive come regole di avvio (nftables.service).
 #Rifiuta se il firewall non è avviato. La usano il menù (saveconf) e Ansible.
-#NFT_SAVED, IPT_SAVED e IPT_UNIT servono ai test.
+#NFT_SAVED serve ai test.
 save_rules () {
 local saved tmp
-if [ "$NFT" != "" ] ; then
-	saved=${NFT_SAVED:-/etc/nftables.conf}
-	if ! $NFT list chain ip filter INPUT 2>/dev/null | grep -q 'policy drop' ; then
-		color_text "red" "${SAVE_NOT_RUNNING:-ERRORE: firewall non avviato, regole non salvate.}" ; return 1
-	fi
-	tmp=$(mktemp "$saved.XXXXXX") || return 1
-	{ echo "#!/usr/sbin/nft -f" ; echo "flush ruleset" ; $NFT list ruleset ; } > "$tmp"
-	if ! $NFT -c -f "$tmp" ; then #Salvo solo se nft lo rilegge
-		rm -f "$tmp"
-		color_text "red" "${SAVE_FAILED:-ERRORE: nft non riesce a rileggere le regole, $saved non è stato cambiato.}" ; return 1
-	fi
-	chmod 755 "$tmp" && mv "$tmp" "$saved" || return 1
-	systemctl disable iptables-restore.service 2>/dev/null
-	systemctl enable nftables.service || return 1
-elif [ "$IPT" != "" ] ; then
-	saved=${IPT_SAVED:-/etc/iptables/rules.v4}
-	if ! $IPT -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP' ; then
-		color_text "red" "${SAVE_NOT_RUNNING:-ERRORE: firewall non avviato, regole non salvate.}" ; return 1
-	fi
-	mkdir -p "$(dirname "$saved")" || return 1
-	tmp=$(mktemp "$saved.XXXXXX") || return 1
-	${IPT}-save > "$tmp"
-	if ! ${IPT}-restore --test < "$tmp" ; then
-		rm -f "$tmp"
-		color_text "red" "${SAVE_FAILED:-ERRORE: iptables non riesce a rileggere le regole, $saved non è stato cambiato.}" ; return 1
-	fi
-	chmod 644 "$tmp" && mv "$tmp" "$saved" || return 1
-	echo '[Unit]
-Description=Restore iptables rules
-After=network.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash -c "/sbin/iptables-restore < /etc/iptables/rules.v4"
-#ExecStartPost=/bin/bash -c "/sbin/ip6tables-restore < /etc/iptables/rules.v6"
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target' > "${IPT_UNIT:-/etc/systemd/system/iptables-restore.service}"
-	systemctl daemon-reload
-	systemctl disable nftables.service 2>/dev/null
-	systemctl enable iptables-restore.service || return 1
-else
-	return 1
+[ "$NFT" != "" ] || return 1
+saved=${NFT_SAVED:-/etc/nftables.conf}
+if ! $NFT list chain ip filter INPUT 2>/dev/null | grep -q 'policy drop' ; then
+	color_text "red" "${SAVE_NOT_RUNNING:-ERRORE: firewall non avviato, regole non salvate.}" ; return 1
 fi
+tmp=$(mktemp "$saved.XXXXXX") || return 1
+{ echo "#!/usr/sbin/nft -f" ; echo "flush ruleset" ; $NFT list ruleset ; } > "$tmp"
+if ! $NFT -c -f "$tmp" ; then #Salvo solo se nft lo rilegge
+	rm -f "$tmp"
+	color_text "red" "${SAVE_FAILED:-ERRORE: nft non riesce a rileggere le regole, $saved non è stato cambiato.}" ; return 1
+fi
+chmod 755 "$tmp" && mv "$tmp" "$saved" || return 1
+systemctl disable iptables-restore.service 2>/dev/null #lo creavano le versioni fino alla 24.9.2
+systemctl enable nftables.service || return 1
 color_text "green" "${SAVE_DONE:-Regole salvate in} $saved"
 }
 
@@ -255,10 +178,8 @@ done
 
 if [ "$NFT" != "" ] ; then
 	[ -x "$NFT" ] || { color_text "red" "${CONF_NO_BACKEND:-firewallo.conf: il programma indicato non esiste:} NFT=$NFT" ; found=1 ; }
-elif [ "$IPT" != "" ] ; then
-	[ -x "$IPT" ] || { color_text "red" "${CONF_NO_BACKEND:-firewallo.conf: il programma indicato non esiste:} IPT=$IPT" ; found=1 ; }
 else
-	color_text "red" "${CONF_NO_BACKEND_SET:-firewallo.conf: manca NFT= o IPT=.}" ; found=1
+	color_text "red" "${CONF_NO_BACKEND_SET:-firewallo.conf: manca NFT=/usr/sbin/nft (iptables non è più supportato).}" ; found=1
 fi
 
 #Residui di un aggiornamento
@@ -385,14 +306,6 @@ suricata_unblock () {
 local tmp
 tmp=$(mktemp) || return 1
 grep -vF "msg:\"firewallo: $1\";" "$DPI_RULES" > "$tmp" ; cat "$tmp" > "$DPI_RULES" ; rm -f "$tmp"
-}
-
-#Il DPI c'è solo con nftables: con iptables avvisa, aspetta invio e ritorna 1
-dpi_need_nft () {
-[ "$NFT" != "" ] && return 0
-color_text "red" "${DPI_NEED_NFT:-DPI: serve nftables. Con iptables il traffico non arriva a Suricata e i blocchi non hanno effetto.}"
-read -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
-return 1
 }
 
 #Avvisi sul DPI per il menù: stampa solo se c'è qualcosa che non va

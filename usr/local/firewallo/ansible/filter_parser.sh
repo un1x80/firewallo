@@ -1,5 +1,9 @@
 #!/bin/bash
 source /etc/firewallo/firewallo.conf
+if [ "$NFT" = "" ] ; then
+    echo "Errore: manca NFT= in firewallo.conf"
+    exit 1
+fi
 # Elenco delle catene valide
 valid_chains=(
     "dmz2lan" "fw2dmz" "fw2vpns" "lan2fw" "lan2wan" "vpns2lan" "wan2dmz" "wan2vpns"
@@ -33,24 +37,14 @@ validate_ip_cidr() {
     fi
 }
 
-# Funzione per adattare i valori 'any' e 'range' per iptables e nftables
+# Funzione per adattare i valori 'any' e 'range' per nftables
 # aggiungere anche nella parte di delete?
 parse_port_range() {
     local port_range="$1"
     if [[ "$port_range" == "any" ]]; then
-        if [ "$IPT" != "" ] ; then
-            echo "1:65535"
-        elif [ "$NFT" != "" ] ; then    
-            echo "1-65535"
-        else
-            return 1
-        fi
+        echo "1-65535"
     elif [[ "$port_range" =~ ^([0-9]+):([0-9]+)$ ]]; then
-        if [ "$IPT" != "" ] ; then
-            echo "$port_range"
-        else
-            echo "${port_range/:/-}" # nftables vuole "100-200"
-        fi
+        echo "${port_range/:/-}" # nftables vuole "100-200"
     else
         echo "$port_range"
     fi
@@ -147,27 +141,6 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 
-if [ "$IPT" != "" ]; then
-# Genera e mostra la regola iptables
-iptables_cmd="iptables -t filter -A $CHAIN_SELECTED -p $PROTOCOL -s $SRC_ADDR --sport $SRC_PORT_OPTION -d $DST_ADDR --dport $DST_PORT_OPTION -j $ACTION"
-echo "Regola iptables:"
-echo "$iptables_cmd" 
-#echo "$iptables_cmd" | cat - /etc/firewallo/filter/$CHAIN_SELECTED > temp && mv temp /etc/firewallo/filter/$CHAIN_SELECTED
-
-# applicare le regole ho scoperto eval :-)
-# si salva solo se il firewall ha accettato la regola
-if ! eval "$iptables_cmd" ; then
-    echo "Errore: regola rifiutata, non salvata. Firewallo è avviato?"
-    exit 1
-fi
-
-echo  "
-#COMMENT:$COMMENT
-$iptables_cmd" >> /etc/firewallo/filter/$CHAIN_SELECTED
-
-
-
-elif [ "$NFT" != "" ] ; then
 # Genera e mostra la regola nftables
 nft_cmd="nft add rule ip filter $CHAIN_SELECTED ip saddr $SRC_ADDR ip daddr $DST_ADDR $PROTOCOL sport $SRC_PORT_OPTION $PROTOCOL dport $DST_PORT_OPTION log prefix \\\"$CHAIN_SELECTED : $COMMENT \\\" $nft_action"
 echo "Regola nftables:"
@@ -187,7 +160,3 @@ echo  "
 #COMMENT:$COMMENT
 $nft_cmd" >> /etc/firewallo/filter/$CHAIN_SELECTED
 
-else
-    echo "Errore: nessun backend impostato in firewallo.conf"
-    exit 1
-fi

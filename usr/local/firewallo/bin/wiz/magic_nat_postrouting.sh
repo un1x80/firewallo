@@ -29,29 +29,13 @@ configure_postrouting() {
     # Configurazione del MASQUERADE
     if [ "$type" == "MASQUERADE" ]; then
         if [ -z "$dport" ]; then
-            if [ "$IPT" != "" ]; then
-                echo "$IPT -t nat -A POSTROUTING -s \"$srcip_mask\" -o \"$oif\" -j MASQUERADE"
-                echo "$IPT -t nat -A POSTROUTING -s \"$srcip_mask\" -o \"$oif\" -j MASQUERADE"\
-                | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
-            elif [ "$NFT" != "" ]; then
-                echo "$NFT \"add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" log prefix \\\" POSTROUTING $comment : \\\" counter masquerade\""
-                echo "$NFT \"add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" log prefix \\\" POSTROUTING $comment : \\\" counter masquerade\""\
-                | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
-            else
-                echo $INT_ERROR_MSG
-            fi
+            echo "$NFT \"add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" log prefix \\\" POSTROUTING $comment : \\\" counter masquerade\""
+            echo "$NFT \"add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" log prefix \\\" POSTROUTING $comment : \\\" counter masquerade\""\
+            | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
         else
-            if [ "$IPT" != "" ]; then
-                echo "$IPT -t nat -A POSTROUTING -s \"$srcip_mask\" -o \"$oif\" -p tcp --dport \"$dport\" -j MASQUERADE"
-                echo "$IPT -t nat -A POSTROUTING -s \"$srcip_mask\" -o \"$oif\" -p tcp --dport \"$dport\" -j MASQUERADE"\
-                | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
-            elif [ "$NFT" != "" ]; then
-                echo "$NFT \"add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" tcp dport \"$dport\" log prefix \\\" POSTROUTING $comment : \\\" counter masquerade\""
-                echo "$NFT \"add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" tcp dport \"$dport\" log prefix \\\" POSTROUTING $comment : \\\" counter masquerade\"" \
-                | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
-            else
-                echo $INT_ERROR_MSG
-            fi
+            echo "$NFT \"add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" tcp dport \"$dport\" log prefix \\\" POSTROUTING $comment : \\\" counter masquerade\""
+            echo "$NFT \"add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" tcp dport \"$dport\" log prefix \\\" POSTROUTING $comment : \\\" counter masquerade\"" \
+            | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
         fi
         if [ $? -ne 0 ]; then
             handle_error "$CONFIG_ERROR"
@@ -63,29 +47,13 @@ configure_postrouting() {
     # Configurazione del SNAT
     if [ "$type" == "SNAT" ]; then
         if [ -z "$dport" ]; then
-          if [ "$IPT" != "" ]; then
-             echo "iptables -t nat -A POSTROUTING -s \"$srcip_mask\" -o \"$oif\" -j SNAT --to-source \"$to_source_ip\""
-             echo "iptables -t nat -A POSTROUTING -s \"$srcip_mask\" -o \"$oif\" -j SNAT --to-source \"$to_source_ip\""\
-                | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
-           elif [ "$NFT" != "" ]; then
-             echo "nft add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" log prefix \\\" POSTROUTING $comment : \\\" counter snat to \"$to_source_ip\""
-             echo "nft add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" log prefix \\\" POSTROUTING $comment : \\\" counter snat to \"$to_source_ip\""\
-                | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
-           else
-             echo $INT_ERROR_MSG
-          fi
+         echo "nft add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" log prefix \\\" POSTROUTING $comment : \\\" counter snat to \"$to_source_ip\""
+         echo "nft add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" log prefix \\\" POSTROUTING $comment : \\\" counter snat to \"$to_source_ip\""\
+            | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
         else
-            if [ "$IPT" != "" ]; then
-             echo "iptables -t nat -A POSTROUTING -s \"$srcip_mask\" -o \"$oif\" -p tcp --dport \"$dport\" -j SNAT --to-source \"$to_source_ip\""
-             echo "iptables -t nat -A POSTROUTING -s \"$srcip_mask\" -o \"$oif\" -p tcp --dport \"$dport\" -j SNAT --to-source \"$to_source_ip\""\
-                | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
-            elif [ "$NFT" != "" ]; then
-             echo "nft add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" tcp dport \"$dport\" log prefix \\\" POSTROUTING $comment : \\\" counter snat to \"$to_source_ip\""
-             echo "nft add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" tcp dport \"$dport\" log prefix \\\" POSTROUTING $comment : \\\" counter snat to \"$to_source_ip\""\
-              | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
-            else
-            echo $INT_ERROR_MSG
-          fi
+         echo "nft add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" tcp dport \"$dport\" log prefix \\\" POSTROUTING $comment : \\\" counter snat to \"$to_source_ip\""
+         echo "nft add rule ip nat POSTROUTING ip saddr \"$srcip_mask\" oifname \"$oif\" tcp dport \"$dport\" log prefix \\\" POSTROUTING $comment : \\\" counter snat to \"$to_source_ip\""\
+          | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat
         fi
         if [ $? -ne 0 ]; then
             handle_error "$SNAT_CONFIG_ERROR"

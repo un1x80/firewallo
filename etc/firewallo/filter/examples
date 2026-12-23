@@ -1,9 +1,3 @@
-# IPTABLES Example Rules:
-$IPT -t filter -A lan2wan -p tcp --dport 80 -s 192.168.1.32 -d 2.3.4.5 \
--j LOG --log-level info --log-prefix "ACCEPTED tcp 80 lan2wan from 192.168.1.32 to 2.3.4.5 :"
-
-$IPT -t filter -A lan2wan -p tcp --dport 80 -s 192.168.1.32 -d 2.3.4.5 -j ACCEPT
-
 # NFTABLES Example Rules:
 $NFT "add rule ip filter lan2wan ip saddr 192.168.1.32 ip daddr 2.3.4.5 tcp dport 80 \
 log prefix \"ACCEPTED tcp 80 lan2wan from 192.168.1.32 to 2.3.4.5 : \" counter accept"

@@ -20,34 +20,6 @@ source /usr/local/firewallo/lib/wiz.lib
 # Carica le traduzioni
 load_translations
 
-# Funzione per configurare le regole PREROUTING in iptables
-configure_iptables_prerouting() {
-    local srcip_mask="$1"
-    local iif="$2"
-    local protocol="$3"
-    local dport=$(parse_port_range_ipt "$4")
-    local to_dest_ip="$5"
-    local to_dest_port=$(parse_port_range_ipt "$6")
-    local comment="$7"
-
-    # Configurazione della regola DNAT in iptables
-    echo "
-    iptables -t nat -A PREROUTING -s \"$srcip_mask\" -i \"$iif\" -p \"$protocol\" --dport \"$dport\" -j LOG --log-prefix \"DNAT $comment\"
-    iptables -t nat -A PREROUTING -s \"$srcip_mask\" -i \"$iif\" -p \"$protocol\" --dport \"$dport\" -j DNAT --to-destination \"$to_dest_ip:$to_dest_port\""
-    echo "
-    iptables -t nat -A PREROUTING -s \"$srcip_mask\" -i \"$iif\" -p \"$protocol\" --dport \"$dport\" -j LOG --log-prefix \"DNAT $comment\"
-    iptables -t nat -A PREROUTING -s \"$srcip_mask\" -i \"$iif\" -p \"$protocol\" --dport \"$dport\" -j DNAT --to-destination \"$to_dest_ip:$to_dest_port\""\
-    | cat - $DIRCONF/nat/firewallo.nat > temp && mv temp $DIRCONF/nat/firewallo.nat 
-    
-
-
-    if [ $? -ne 0 ]; then
-        handle_error "$DNAT_CONFIG_ERROR"
-    else
-        echo "$DNAT_CONFIG_SUCCESS"
-    fi
-}
-
 # Funzione per configurare le regole PREROUTING in nftables
 configure_nftables_prerouting() {
     local srcip_mask="$1"
@@ -141,15 +113,8 @@ ask_for_parameters() {
         fi
     done
 
-    if [ "$IPT" != "" ]; then
-     # Applicare la configurazione in iptables
-     configure_iptables_prerouting "$srcip_mask" "$iif" "$protocol" "$dport" "$to_dest_ip" "$to_dest_port" "$comment"
-    elif [ "$NFT" != "" ]; then
-     # Applicare la configurazione in nftables
-     configure_nftables_prerouting "$srcip_mask" "$iif" "$protocol" "$dport" "$to_dest_ip" "$to_dest_port" "$comment"
-    else
-     echo $INT_ERROR_MSG
-    fi
+ # Applicare la configurazione in nftables
+ configure_nftables_prerouting "$srcip_mask" "$iif" "$protocol" "$dport" "$to_dest_ip" "$to_dest_port" "$comment"
 }
 
 

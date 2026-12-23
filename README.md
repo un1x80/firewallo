@@ -1,11 +1,10 @@
 # 🔥🛡️ Firewallo
 
-**Firewallo** is a firewall manager for Debian GNU/Linux that uses either iptables or nftables.
+**Firewallo** is a firewall manager for Debian GNU/Linux based on nftables. Version 24.9.2 is the last one that supports iptables.
 This project was originally created in 2003 for personal use and is not intended for production environments.
 Firewallo currently supports IPv4 only — for best practices, it is recommended to disable IPv6 on your system.
 Dual-stack (IPv4/IPv6) support is currently under development.
 The entire core structure has been rewritten to support nftables, following a design similar to the traditional iptables approach (using filter, nat, and mangle tables).
-Future development will focus exclusively on nftables.
 
 ---
 
@@ -19,7 +18,7 @@ Future development will focus exclusively on nftables.
 📌 Firewallo currently supports only IPv4 by design. For best practices, it is recommended to disable IPv6 on your system.
 All chains are defined using the ip family instead of inet.
 This decision was made to avoid ambiguous rules: in nftables, if a user writes a generic rule without explicitly specifying ip or ip6, it would apply to both stacks.
-Restricting support to IPv4 ensures clear rule behavior and maintains continuity with iptables, which has historically been used in Firewallo and is inherently single-stack (requiring ip6tables for IPv6).
+Restricting support to IPv4 ensures clear rule behavior.
 Dual-stack support (inet) may be considered in the future, but for now, IPv4 is the only supported protocol family.
 
 📌All DNS traffic (tcp/udp port 53) is allowed only to the root servers and to the DNS servers explicitly defined in the configuration file.
@@ -36,7 +35,8 @@ All other traffic between zones is blocked by default.
 📌All subnets listed in LANRANGE are automatically subject to NAT masquerading via the interfaces defined in WAN.
 In contrast, subnets defined in DMZRANGE are excluded from masquerading by default.
 
-📌restart performs a stop followed by a start operation.
+📌start and restart check all the rules first, then load them in one step: the firewall is never open in between.
+A wrong rule is skipped and shown on screen, all the others are loaded.
 stop flushes all rules but keeps NAT rules active.
 reset only flushes the ruleset without reapplying or modifying anything else.
 

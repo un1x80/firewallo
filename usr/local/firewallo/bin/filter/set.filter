@@ -17,7 +17,7 @@
 #set.filter
 CATENA=$3
 printf "\n$CATENA..."
-#$2 file di conf generale /etc/firewallo.conf: prima, così nelle regole esplicite valgono $NFT, $IPT...
+#$2 file di conf generale /etc/firewallo.conf: prima, così nelle regole esplicite valgono $NFT, $LANRANGE...
 source $2
 #$1 file di conf della catena ex. /etc/firewallo/filter/lan2wan
 source $1
@@ -25,23 +25,13 @@ source $1
 
 for i in $TCPPORT ; do
 printf "."
-if [ "$NFT" != "" ]  ; then
-    $NFT "add rule ip filter $CATENA tcp dport $i log prefix \"ACCEPTED tcp $i $CATENA : \" counter accept" ; printf "tcp $i"
-elif [ "$IPT" != "" ] ; then
-    $IPT -t filter -A $CATENA -p tcp --dport $i -j LOG --log-level info --log-prefix "ACCEPTED tcp $i $CATENA :"
-    $IPT -t filter -A $CATENA -p tcp --dport $i -j ACCEPT ; printf "tcp $i"
-fi
+$NFT "add rule ip filter $CATENA tcp dport $i log prefix \"ACCEPTED tcp $i $CATENA : \" counter accept" ; printf "tcp $i"
 printf "."
 done
 
 for i in $UDPPORT ; do
 printf "."
-if [ "$NFT" != "" ]  ; then
-    $NFT "add rule ip filter $CATENA udp dport $i log prefix \"ACCEPTED udp $i $CATENA : \" counter accept"; printf "udp $i"
-elif [ "$IPT" != "" ] ; then
-    $IPT -t filter -A $CATENA -p udp --dport $i -j LOG --log-level info --log-prefix "ACCEPTED udp $i $CATENA :"
-    $IPT -t filter -A $CATENA -p udp --dport $i -j ACCEPT ; printf "udp $i"
-fi
+$NFT "add rule ip filter $CATENA udp dport $i log prefix \"ACCEPTED udp $i $CATENA : \" counter accept"; printf "udp $i"
 printf "."
 done
 printf "...ok\n"

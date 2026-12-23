@@ -138,18 +138,6 @@ validate_if() {
     fi
 }
 
-# Funzione per adattare i valori 'any' e 'range' per iptables
-parse_port_range_ipt() {
-    local port_range="$1"
-    if [[ "$port_range" == "any" ]]; then
-        echo "1:65535"
-    elif [[ "$port_range" =~ ^([0-9]+):([0-9]+)$ ]]; then
-        echo "$port_range"
-    else
-        echo "$port_range"
-    fi
-}
-
 # Funzione per adattare i valori 'any' e 'range' per nftables
 parse_port_range_nft() {
     local port_range="$1"
