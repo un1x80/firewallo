@@ -387,6 +387,14 @@ tmp=$(mktemp) || return 1
 grep -vF "msg:\"firewallo: $1\";" "$DPI_RULES" > "$tmp" ; cat "$tmp" > "$DPI_RULES" ; rm -f "$tmp"
 }
 
+#Il DPI c'è solo con nftables: con iptables avvisa, aspetta invio e ritorna 1
+dpi_need_nft () {
+[ "$NFT" != "" ] && return 0
+color_text "red" "${DPI_NEED_NFT:-DPI: serve nftables. Con iptables il traffico non arriva a Suricata e i blocchi non hanno effetto.}"
+read -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
+return 1
+}
+
 #Avvisi sul DPI per il menù: stampa solo se c'è qualcosa che non va
 dpi_status () {
 [ "$NFT" != "" ] || return 0

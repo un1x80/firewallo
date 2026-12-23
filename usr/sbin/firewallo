@@ -308,11 +308,11 @@ function show_menu {
 #}
 
 function suricata_wizard {
-    $DIRBIN/wiz/magic_suricata.sh ;
+    dpi_need_nft && $DIRBIN/wiz/magic_suricata.sh ;
 }
 
 function dpi_wizard {
-    $DIRBIN/wiz/magic_dpi.sh ;
+    dpi_need_nft && $DIRBIN/wiz/magic_dpi.sh ;
 }
 
 #Elenco delle regole di filter/dpi, con rimozione

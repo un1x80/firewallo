@@ -5,7 +5,12 @@ The release notes on GitHub are taken from here.
 
 ## 24.9.1.11 (in testing)
 
-### 24.9.1.11~test2 (not released yet)
+### 24.9.1.11~test3 (not released yet)
+
+- DPI works with nftables only. With iptables, "Protocol block" and "Network dpi Filter" now stop and say so:
+  before, a site could be added to the blocks but no traffic reached Suricata, so nothing was blocked.
+
+### 24.9.1.11~test2 (2026-12-22)
 
 - Boot: a rule with `oif` or `iif` on an interface that does not exist yet at boot (PPPoE `ppp0`, VPN)
   made nftables discard the whole `/etc/nftables.conf`, leaving the firewall open after a reboot.

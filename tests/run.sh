@@ -134,6 +134,11 @@ timeout 30 unshare -rn bash -c '. "$1" >/dev/null 2>&1; NFT=nft DPI_FILE=$2
 bash -c '. "$1" >/dev/null 2>&1; NFT=nft DPI_FILE=$2; dpi_rule_add "$(dpi_rule 10.0.0.0/8 0.0.0.0/0 tcp any 443 SPENTO)"; echo $? > $2.off.rc' x "$L" "$S/dpi_live"
 check "regola DPI applicata subito al firewall acceso" bash -c "[ \$(cat '$S/dpi_live.rc') = 0 ] && grep -q 'jump dpi comment \"DPI_LAN_1\"' '$S/dpi_live.nft' && grep -q 'reject comment \"DPI_LAN_1_QUIC\"' '$S/dpi_live.nft'"
 check "firewall spento: regola solo nel file" bash -c "[ \$(cat '$S/dpi_live.off.rc') = 1 ] && grep -q '^#regole\$' '$S/dpi_live' && [ \"\$(grep -c '^#COMMENT:' '$S/dpi_live')\" = 2 ]"
+lib 'NFT= IPT=/sbin/iptables; dpi_need_nft </dev/null; echo $?' > "$S/need_ipt"
+lib 'NFT=/usr/sbin/nft IPT=; dpi_need_nft </dev/null; echo $?' > "$S/need_nft"
+check "menù DPI con iptables: avviso e stop" bash -c "grep -q nftables '$S/need_ipt' && [ \"\$(tail -1 '$S/need_ipt')\" = 1 ]"
+check "menù DPI con nftables: nessun avviso" bash -c "[ \"\$(cat '$S/need_nft')\" = 0 ]"
+check "menù DPI: i due wizard passano dal controllo" bash -c "[ \$(grep -cE 'dpi_need_nft && .*magic_(suricata|dpi).sh' '$REPO/usr/sbin/firewallo') = 2 ]"
 lib 'suricata_block Facebook; suricata_block Facebook; suricata_block DNS'
 check "Facebook: dominio intero e sottodomini, non notfacebook.com" grep -qF 'tls.sni; dotprefix; content:".facebook.com"; nocase; endswith; sid:1000001;' "$S/block.rules"
 check "anche gli altri domini del servizio (fbcdn.net)" grep -qF 'content:".fbcdn.net"' "$S/block.rules"
