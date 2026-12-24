@@ -1,0 +1,83 @@
+.TH FIREWALLO 8 "December 2026" "firewallo" "System Administration"
+.SH NAME
+firewallo \- zone-based firewall manager for nftables
+.SH SYNOPSIS
+.B firewallo
+.PP
+.B /usr/libexec/firewallo/firewallo.nft
+.RB { start | stop | restart | reset }
+.SH DESCRIPTION
+.B firewallo
+opens a text menu to configure and control the firewall. It must be run as root and takes no arguments.
+.PP
+Each network interface belongs to a zone: LAN, WAN, DMZ or VPN. The rules are written for each direction between
+two zones, for example
+.B lan2wan
+or
+.BR wan2fw ,
+where
+.B fw
+is the firewall itself. Traffic that no rule accepts is dropped.
+.PP
+Rules without an address, and the ports in TCPPORT and UDPPORT, apply to both IPv4 and IPv6.
+Rules with
+.B ip saddr
+or
+.B ip daddr
+apply to IPv4 only, those with
+.B ip6 saddr
+or
+.B ip6 daddr
+to IPv6 only.
+.SH MENU
+.TP
+.B conf
+interfaces, zones, DNS servers and networks
+.TP
+.B filter, nat, mangle, route
+edit the rules, by hand or with a wizard
+.TP
+.B start, restart
+check all the rules, then load them in one step. A wrong rule is shown and skipped
+.TP
+.B stop, reset
+.B open the firewall:
+all traffic is accepted.
+.B stop
+keeps the NAT rules
+.TP
+.B saveconf
+save the running rules and load them at boot. Without it nothing is loaded at boot
+.TP
+.B networkdpi-experimental
+block web sites and protocols with Suricata. IPv4 only
+.TP
+.B networking, sysctl
+edit the network interfaces and the kernel settings
+.TP
+.B status, rulesview, logs
+output of the last start, active rules, kernel log of the firewall
+.TP
+.B export_conf, restore_conf
+back up and restore
+.I /etc/firewallo
+.SH FILES
+.TP
+.I /etc/firewallo/firewallo.conf
+main configuration. IPV6="no" blocks all IPv6
+.TP
+.I /etc/firewallo/filter/
+one file for each direction
+.TP
+.I /etc/firewallo/suricata/
+Suricata configuration and block rules, used by firewallo\-suricata.service
+.TP
+.I /var/lib/firewallo/rules.nft
+rules loaded at boot by firewallo.service
+.TP
+.I /var/log/firewallo/status.log
+output of the last start or stop
+.SH SEE ALSO
+.BR firewallo-ctl (8),
+.BR nft (8),
+.BR suricata (8)

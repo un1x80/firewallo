@@ -27,7 +27,15 @@ The release notes on GitHub are taken from here.
   `/var/log/firewallo/suricata`. Firewallo no longer replaces `/etc/suricata/suricata.yaml` and `suricata.service`: the upgrade
   copies `block.rules`, puts Debian's files back and disables `suricata.service`. If you use Suricata for something
   else, enable it again: the two can run together. A customized `/etc/suricata/suricata.yaml` is kept but no longer used.
-- Removing the package disables its services; purging it also deletes saved rules and logs.
+- Default configuration: the DMZ can no longer reach the LAN on ports 80 and 443. On upgrade this also applies to you if you
+  never changed `/etc/firewallo/filter/dmz2lan`: if you need those ports, put them back in `TCPPORT`.
+- New command `firewallo-ctl` for scripts, without the menu: `status`, `list [zone]`,
+  `add`, `del`, `apply`, `confirm`, `rollback` and `save`, with `--json`. After `apply` the previous rules come back by themselves unless
+  you `confirm` within 60 seconds. See `man firewallo-ctl`.
+- Ansible playbooks use `firewallo-ctl`: `filter_parser.sh` is gone. Add Rule takes the same fields, and IPv6 addresses too.
+- The package is built with debhelper (`debian/`) and has a manual page: `man firewallo`. `build.sh` now takes only the
+  output directory. The version is set in `debian/changelog`.
+- Removing the package keeps configuration and saved rules; purging it deletes them.
 - The `sysctl` menu entry edits `/etc/sysctl.d/firewallo.conf`: Debian 13 no longer reads `/etc/sysctl.conf` at boot.
 - The firewall starts even if its log cannot be written.
 - `restart` and `saveconf` no longer open the firewall while they reload the rules, and `restart` shows the errors.

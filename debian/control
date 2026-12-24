@@ -1,0 +1,31 @@
+Source: firewallo
+Section: net
+Priority: optional
+Maintainer: Matteo Fioriti <fioritim@gmail.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/un1x80/firewallo
+Vcs-Browser: https://github.com/un1x80/firewallo
+Vcs-Git: https://github.com/un1x80/firewallo.git -b next
+
+Package: firewallo
+Architecture: all
+Depends: less,
+         nano,
+         nftables,
+         procps,
+         ${misc:Depends}
+Recommends: suricata
+Description: zone-based firewall manager for nftables with a text menu
+ Each network interface is assigned to a zone (LAN, WAN, DMZ, VPN) and the
+ rules are written for each direction, such as LAN to WAN, from a text menu,
+ with guided wizards or by editing plain text files. The same rules apply to
+ IPv4 and IPv6.
+ .
+ All the rules are checked first and then loaded in one step, so the firewall
+ is never open while they are being changed. A wrong rule is reported and
+ skipped, and all the others are loaded.
+ .
+ It also manages NAT and port forwarding. With Suricata installed it can block
+ web sites and protocols (experimental).

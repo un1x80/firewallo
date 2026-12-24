@@ -142,6 +142,10 @@ main
 
 #Funzione di salvataggio delle regole ed enable del servizio su systemd
 saveconf () {
+#Regole di "firewallo-ctl apply" non ancora confermate: il restart qui sotto le renderebbe definitive
+if apply_pending ; then
+	save_rules ; read -p "${PRESS_ENTER:-Premi invio per continuare...}" OK ; return
+fi
 restart #Mi assicuro che il firewall sia startato se no che regole salvo.
 echo "Save the running rules to $RULES_SAVED and load them at startup."
 save_rules
@@ -412,7 +416,7 @@ restore_conf() {
     fi
 
     # Estrae il backup sovrascrivendo /etc/firewallo (nel tar i percorsi iniziano con etc/firewallo)
-    sudo tar -xzf "$file_selezionato" -C /
+    tar -xzf "$file_selezionato" -C /
 
     # Verifica se il comando tar ha avuto successo
     if [[ $? -eq 0 ]]; then

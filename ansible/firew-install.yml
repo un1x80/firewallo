@@ -2,6 +2,7 @@
 # Installa o aggiorna Firewallo. Il pacchetto si crea dalla copia del repository che contiene
 # questo playbook: in Semaphore è il ramo test scaricato da GitHub, da terminale sono i file locali.
 # Le configurazioni già personalizzate in /etc/firewallo non vengono toccate.
+# Dove si crea il pacchetto (server Semaphore o PC) serve debhelper: apt install --no-install-recommends debhelper
 # Opzioni (extra vars): run_local_tests=true   esegue prima tests/run.sh (servono nft e unshare)
 #                       start_firewall=false   installa senza avviare il firewall
 - name: Installare Firewallo
@@ -34,8 +35,7 @@
       ansible.builtin.command:
         argv:
           - bash
-          - "{{ repo_dir }}/usr/share/doc/firewallo/build.sh"
-          - batch
+          - "{{ repo_dir }}/build.sh"
           - "{{ build_dir.path }}"
       delegate_to: localhost
       become: false

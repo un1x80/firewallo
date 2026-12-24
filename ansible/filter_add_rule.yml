@@ -9,23 +9,25 @@
 
     # argv passa ogni valore come un solo argomento, anche se contiene spazi.
     # "action" è un nome riservato in Ansible: si legge da vars.
-    - name: Esegui il parser per inserire una regola firewall
+    - name: Aggiungere la regola al file della zona
       ansible.builtin.command:
         argv:
-          - /usr/share/firewallo/bin/filter_parser.sh
+          - /usr/sbin/firewallo-ctl
+          - add
           - "{{ chain }}"
-          - "{{ srcaddr }}"
           - "{{ protocol }}"
-          - "{{ sport | string }}"
-          - "{{ dstaddr }}"
           - "{{ dport | string }}"
-          - "{{ rule_action | default(lookup('ansible.builtin.vars', 'action')) }}"
+          - from
+          - "{{ srcaddr }}"
+          - to
+          - "{{ dstaddr }}"
+          - sport
+          - "{{ sport | string }}"
+          - comment
           - "{{ comment }}"
+          - log
+          - "{{ rule_action | default(lookup('ansible.builtin.vars', 'action')) }}"
       changed_when: true
 
-    # La regola è già attiva: va salvata anche per il riavvio
-    - name: Salvare le regole per il riavvio
-      ansible.builtin.shell:
-        cmd: . /usr/share/firewallo/lib/firewallo.lib && save_rules
-        executable: /bin/bash
-      changed_when: true
+    - name: Attivare la regola, con ritorno automatico se chiude fuori Ansible
+      ansible.builtin.include_tasks: tasks/reload_firewall.yml

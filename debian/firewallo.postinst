@@ -1,0 +1,74 @@
+#!/bin/bash
+set -e
+# DPKG_ROOT è valorizzato da dpkg solo quando si installa in una directory diversa da /
+R="${DPKG_ROOT:-}"
+SUR="$R/etc/firewallo/suricata"
+
+if [ "$1" = "configure" ]; then
+  # --- Percorsi usati fino alla 27.1~test1 ---
+  rm -f "$R/etc/firewallo/status.log" # ora in /var/log/firewallo
+  if [ -d "$R/usr/local/firewallo" ]; then
+    find "$R/usr/local/firewallo" -depth -type d -empty -delete
+  fi
+
+  # Fino alla 24.9.2 saveconf scriveva in /etc/nftables.conf: quelle regole passano a firewallo.service.
+  # /etc/nftables.conf è del pacchetto nftables e non si tocca.
+  if [ ! -e "$R/var/lib/firewallo/rules.nft" ] && grep -q 'chain lan2fw' "$R/etc/nftables.conf" 2>/dev/null; then
+    install -m 600 "$R/etc/nftables.conf" "$R/var/lib/firewallo/rules.nft"
+    if [ "$R" = "" ] && deb-systemd-helper --quiet is-enabled nftables.service; then
+      deb-systemd-helper enable firewallo.service >/dev/null
+    fi
+    echo "firewallo: the rules saved in /etc/nftables.conf are now in /var/lib/firewallo/rules.nft."
+    echo "firewallo: run start and then saveconf from the menu: until then IPv6 is not filtered."
+  fi
+
+  # --- Suricata per il DPI ---
+  # Regole di blocco del wizard: Suricata non parte se il file manca
+  if [ ! -e "$SUR/block.rules" ]; then
+    echo "# Regole di firewallo (menu networkdpi-experimental -> Protocol block)" > "$SUR/block.rules"
+    # Fino alla 27.1~test2 erano in /etc/suricata/rules: si copiano tutte, anche quelle scritte a mano
+    if [ -e "$R/etc/suricata/rules/block.rules" ]; then
+      grep -vE '^[[:space:]]*(#|$)' "$R/etc/suricata/rules/block.rules" >> "$SUR/block.rules" || true
+    fi
+  fi
+
+  # Fino alla 27.1~test2 firewallo sostituiva suricata.service e suricata.yaml: si rimettono quelli del pacchetto suricata.
+  OLD_UNIT="$R/etc/systemd/system/suricata.service"
+  if grep -q 'Installato da firewallo' "$OLD_UNIT" 2>/dev/null || [ -e "$R/var/lib/firewallo/suricata.yaml.md5" ]; then
+    # Quel Suricata lavorava per il DPI di firewallo: adesso lo fa firewallo-suricata.service
+    if [ "$R" = "" ]; then
+      deb-systemd-invoke stop suricata.service || true
+      deb-systemd-helper disable suricata.service || true
+    fi
+    if grep -q 'Installato da firewallo' "$OLD_UNIT" 2>/dev/null; then rm -f "$OLD_UNIT"; fi
+    YAML="$R/etc/suricata/suricata.yaml"
+    # md5 dei suricata.yaml distribuiti da firewallo; uno modificato dall'utente resta com'è
+    OURS="0f50e1a86a399f2cbd855532d6d07885 7f8bd4f3eeb51a84a7b12d49520eda7c 95826cf292e1b352543c0e7186393dc2 dda1874ee818e653e71bfc1474ea6dba ea19cb31fbe04c1c0d45ecfaac81bffd caf37fbc1c01e6e3e774fe7450737246 $(cat "$R/var/lib/firewallo/suricata.yaml.md5" 2>/dev/null || true)"
+    ours() { [ -e "$1" ] && [[ " $OURS " == *" $(md5sum < "$1" | cut -d ' ' -f 1) "* ]]; }
+    if ours "$YAML"; then
+      if [ -e "$YAML.dpkg-dist" ]; then
+        mv "$YAML.dpkg-dist" "$YAML"
+      elif [ -e "$YAML.bck" ] && ! ours "$YAML.bck"; then
+        mv "$YAML.bck" "$YAML"
+      else
+        echo "firewallo: $YAML was written by firewallo and is no longer used; to get the original back:"
+        echo "firewallo:   rm $YAML && apt install --reinstall -o Dpkg::Options::=--force-confmiss suricata"
+      fi
+    elif [ -e "$YAML" ]; then
+      echo "firewallo: $YAML is customized and was kept, but firewallo now uses /etc/firewallo/suricata/suricata.yaml"
+    fi
+    rm -f "$R/var/lib/firewallo/suricata.yaml.md5"
+    echo "firewallo: DPI now runs in firewallo-suricata.service; suricata.service is disabled, enable it if you use it for something else"
+    # Il DPI era in uso: continua con il servizio nuovo (lo avvia la parte di debhelper qui sotto)
+    if [ "$R" = "" ] && command -v suricata >/dev/null && grep -q 'jump dpi' /etc/firewallo/filter/dpi; then
+      deb-systemd-helper enable firewallo-suricata.service >/dev/null
+    fi
+  fi
+fi
+
+#DEBHELPER#
+
+# Vuota solo adesso: i file li toglie rm_conffile qui sopra. rmdir non tocca quelle con dentro file dell'utente
+if [ "$1" = "configure" ]; then
+  rmdir "$R/etc/firewallo/lang" 2>/dev/null || true
+fi

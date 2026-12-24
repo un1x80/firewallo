@@ -1,0 +1,354 @@
+#!/bin/bash
+#
+# Copyright (C) 2024 Matteo Fioriti
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, see <http://www.gnu.org/licenses/>.
+# Comandi di firewallo senza menù e senza domande, per script, Ansible e interfaccia web.
+# Uscita: 0 bene, 1 errore, 2 comando scritto male
+DIRCONF="/etc/firewallo"
+DIRLIB="/usr/share/firewallo/lib"
+DIRLANG="/usr/share/firewallo/lang"
+
+usage () {
+cat <<'USO'
+usage: firewallo-ctl [--json] <command>
+
+  status          running or stopped, saved or not, problems found
+  list [zone]     ports and rules in the configuration files, e.g. list lan2wan
+                  (without a zone: all of them)
+  add <zone> <tcp|udp> <port|from-to|any> [from <address>] [to <address>] [sport <port>]
+      [comment <text>] [log] [accept|drop|reject]
+                  write a rule in the configuration file, e.g. add lan2wan tcp 8090
+  del <zone> <n>  delete rule number n of "list"
+  apply [seconds] load the rules in the configuration files; without a confirm within
+                  60 seconds (10-3600) the previous rules come back
+  confirm         keep the rules loaded by apply
+  rollback        go back to the previous rules now
+  save            load the running rules at boot too
+USO
+}
+
+# Testo -> stringa JSON
+json_str () {
+local s=$1
+s=${s//\\/\\\\} ; s=${s//\"/\\\"} ; s=${s//$'\t'/\\t} ; s=${s//$'\n'/\\n} ; s=${s//$'\r'/\\r}
+printf '"%s"' "${s//[$'\001'-$'\037']/}"
+}
+json_bool () { if "$@" ; then echo true ; else echo false ; fi ; }
+
+fail () { # codice messaggio
+if [ "$JSON" = yes ] ; then printf '{"ok":false,"error":%s}\n' "$(json_str "$2")" ; else echo "firewallo-ctl: $2" >&2 ; fi
+exit "$1"
+}
+
+# ---------- status ----------
+# I controlli sono quelli del menù: con --json color_text scrive "colore<TAB>messaggio" invece di colorare
+do_status () {
+local out saved=true level color text sep="" pending=null
+apply_pending && pending=$(seconds_left)
+if [ "$JSON" != yes ] ; then
+	color_text "blue" "firewallo $VERS"
+	if fw_running ; then color_text "green" "${CTL_RUNNING:-Firewall attivo.}" ; else color_text "red" "${CTL_STOPPED:-Firewall fermo: tutto aperto.}" ; fi
+	[ "$pending" = null ] || color_text "yellow" "${CTL_PENDING:-Regole in prova, senza conferma (firewallo-ctl confirm) tornano quelle di prima. Secondi rimasti:} $pending"
+	save_status ; check_conf ; dpi_status
+	return 0
+fi
+color_text () { printf '%s\t%s\n' "$1" "$2" ; }
+out=$(save_status) && saved=false	#save_status torna 0 se c'è qualcosa da salvare
+fw_running || saved=null
+out=$(printf '%s\n' "$out" ; check_conf ; dpi_status)
+printf '{"ok":true,"version":%s,"running":%s,"saved":%s,"ipv6":%s,"pending":%s,"messages":[' "$(json_str "$VERS")" \
+	"$(json_bool fw_running)" "$saved" "$(json_bool [ "$IPV6" != no ])" "$pending"
+while IFS=$'\t' read -r color text ; do
+	case "$color" in red) level=error ;; yellow) level=warning ;; green) level=ok ;; *) continue ;; esac
+	printf '%s{"level":"%s","text":%s}' "$sep" "$level" "$(json_str "$text")" ; sep=,
+done <<< "$out"
+echo "]}"
+}
+
+# ---------- list ----------
+# I file sono script: qui si leggono e basta, senza eseguirli.
+# Una riga per ogni istruzione, numerata; quelle che non sono regole nft si mostrano come "other", per non nasconderle.
+list_zone () { # zona separatore
+local zone=$1 row stmt="" line=0 start=0 n=0 tcp="" udp="" rules="" sep="" quotes kind chain text
+local re_port='^(TCPPORT|UDPPORT)=["'\'']?([^"'\''#]*)'
+local re_rule='^("?\$\{?NFT\}?"?|(/usr/sbin/)?nft)[[:space:]]+["'\'']?((add|insert)[[:space:]]+rule[[:space:]]+(inet|ip6?)[[:space:]]+filter[[:space:]]+([^[:space:]]+)[[:space:]]+(.*))$'
+while IFS= read -r row || [ "$row" != "" ] ; do
+	line=$((line+1))
+	if [ "$stmt" = "" ] ; then
+		row=${row#"${row%%[![:space:]]*}"}
+		case "$row" in ""|"#"*) continue ;; esac
+		start=$line
+	fi
+	stmt="$stmt$row"
+	#L'istruzione continua sulla riga dopo: barra finale o virgolette ancora aperte
+	if [[ "$row" == *\\ ]] ; then stmt=${stmt%\\} ; continue ; fi
+	quotes=${stmt//\\\"/} ; quotes=${quotes//[!\"]/}
+	if (( ${#quotes} % 2 )) ; then stmt="$stmt " ; continue ; fi
+	add_stmt ; stmt=""
+done < "$DIRCONF/filter/$zone"
+[ "$stmt" = "" ] || add_stmt
+
+if [ "$JSON" = yes ] ; then
+	printf '%s{"zone":"%s","tcp":%s,"udp":%s,"rules":[%s]}' "$2" "$zone" "$(json_words "$tcp")" "$(json_words "$udp")" "$rules"
+else
+	[ "$ALL" = yes ] && [ "$tcp$udp$rules" = "" ] && return
+	color_text "blue" "$zone"
+	[ "$tcp" = "" ] || echo "  TCP  $tcp"
+	[ "$udp" = "" ] || echo "  UDP  $udp"
+	printf '%s' "$rules"
+fi
+}
+json_words () { # "22 80" -> ["22","80"]
+local w sep="" ; set -f
+printf '[' ; for w in $1 ; do printf '%s%s' "$sep" "$(json_str "$w")" ; sep=, ; done ; printf ']'
+set +f
+}
+# Usa le variabili di list_zone
+add_stmt () {
+stmt=${stmt%"${stmt##*[![:space:]]}"}
+if [[ "$stmt" =~ $re_port ]] ; then
+	set -f ; set -- ${BASH_REMATCH[2]} ; set +f
+	if [ "${BASH_REMATCH[1]}" = TCPPORT ] ; then tcp="$*" ; else udp="$*" ; fi
+	return
+fi
+n=$((n+1)) ; kind=other ; chain="" ; text=$stmt ; LAST_N=$n
+if [[ "$stmt" =~ $re_rule ]] ; then
+	kind=rule ; chain=${BASH_REMATCH[6]} ; text=${BASH_REMATCH[7]}
+	text=${text%[\"\']} ; text=${text//\\\"/\"}
+fi
+[ "$n" != "$FIND" ] || { FOUND_START=$start ; FOUND_END=$line ; FOUND_KIND=$kind ; FOUND_TEXT=$text ; }
+if [ "$JSON" = yes ] ; then
+	rules="$rules$sep{\"n\":$n,\"line\":$start,\"type\":\"$kind\",\"chain\":$(json_str "$chain"),\"text\":$(json_str "$text")}" ; sep=,
+else
+	#Nel file di una zona la catena si scrive solo se è un'altra
+	[ "$chain" = "" ] || [ "$chain" = "$zone" ] || text="($chain) $text"
+	rules="$rules$(printf '  %3d  %s' "$n" "$text")"$'\n'
+fi
+}
+do_list () {
+local z a b zones="dpi" sep="" ALL=no
+for a in lan wan dmz vpns fw ; do for b in lan wan dmz vpns fw ; do zones="$zones ${a}2$b" ; done ; done
+if [ "$1" != "" ] ; then
+	case " $zones " in *" $1 "*) zones=$1 ;; *) fail 2 "unknown zone '$1', valid zones: $zones" ;; esac
+	[ -r "$DIRCONF/filter/$1" ] || fail 1 "cannot read $DIRCONF/filter/$1"
+else
+	ALL=yes
+fi
+[ "$JSON" = yes ] && printf '{"ok":true,"zones":['
+for z in $zones ; do
+	[ -r "$DIRCONF/filter/$z" ] || continue
+	list_zone "$z" "$sep" ; sep=,
+done
+[ "$JSON" = yes ] && echo ']}'
+return 0
+}
+
+# ---------- add, del ----------
+# Cambiano solo il file della zona: le regole si attivano con apply. Il file di prima resta in $BACKUP
+BACKUP="/var/lib/firewallo/backup"
+
+zone_file () { # zona -> FILE
+[[ "$1" =~ ^(lan|wan|dmz|vpns|fw)2(lan|wan|dmz|vpns|fw)$ ]] || fail 2 "unknown zone '$1' (example: lan2wan)"
+FILE="$DIRCONF/filter/$1"
+[ -w "$FILE" ] || fail 1 "cannot write $FILE"
+FILE=$(readlink -f "$FILE")
+}
+# Sostituisce FILE con lo standard input, in un colpo solo e con gli stessi permessi. Il contenuto deve essere bash valido
+replace_file () { # zona
+local new="$FILE.firewallo-ctl"
+cp -p "$FILE" "$new" && cat > "$new" && bash -n "$new" 2>/dev/null || { rm -f "$new" ; return 1 ; }
+mkdir -p -m 700 "$BACKUP" && cp -p "$FILE" "$BACKUP/$1" && mv "$new" "$FILE" && return 0
+rm -f "$new" ; return 1
+}
+rule_done () { # messaggio zona numero testo
+if [ "$JSON" = yes ] ; then
+	printf '{"ok":true,"zone":"%s","n":%s,"text":%s}\n' "$2" "$3" "$(json_str "$4")"
+else
+	echo "$1 $2 $3: $4" ; echo "${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
+fi
+}
+
+port_ok () { # porta, da-a, da:a oppure any -> PORT come la vuole nft
+local a b
+[ "$1" = any ] && { PORT="1-65535" ; return 0 ; }
+[[ "$1" =~ ^([0-9]{1,5})([-:]([0-9]{1,5}))?$ ]] || return 1
+a=$((10#${BASH_REMATCH[1]})) ; b=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+[ $a -ge 1 ] && [ $b -le 65535 ] && [ $a -le $b ] || return 1
+if [ $a = $b ] ; then PORT=$a ; else PORT="$a-$b" ; fi
+}
+# Solo indirizzi scritti in numeri: un nome nft lo cercherebbe nel DNS
+addr_ok () { # indirizzo -> FAM
+local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+if [[ "$1" =~ ^($o\.){3}$o(/([0-9]|[12][0-9]|3[0-2]))?$ ]] ; then FAM=ip
+elif [[ "$1" =~ ^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*(/[0-9]{1,3})?$ ]] ; then FAM=ip6
+else return 1 ; fi
+}
+
+do_add () {
+local zone=$1 proto=$2 port sport="" src="" dst="" comment="" log="" action=accept rule err f1="" f2="" FILE PORT FAM
+[ $# -ge 3 ] || fail 2 "usage: firewallo-ctl add <zone> <tcp|udp> <port> [from <address>] [to <address>] ..."
+zone_file "$zone"
+case "$proto" in tcp|udp) ;; *) fail 2 "protocol must be tcp or udp, not '$proto'" ;; esac
+port_ok "$3" || fail 2 "wrong port '$3'" ; port=$PORT
+shift 3
+while [ $# -gt 0 ] ; do
+	case "$1" in
+		from|to|sport|comment) [ $# -ge 2 ] || fail 2 "missing value after '$1'" ;;&
+		from) addr_ok "$2" || fail 2 "wrong address '$2'" ; src=" $FAM saddr $2" ; f1=$FAM ; shift ;;
+		to) addr_ok "$2" || fail 2 "wrong address '$2'" ; dst=" $FAM daddr $2" ; f2=$FAM ; shift ;;
+		sport) port_ok "$2" || fail 2 "wrong port '$2'" ; sport=" $proto sport $PORT" ; shift ;;
+		#Il commento finisce in un file eseguito da root: niente virgolette, $ e simili
+		comment) [[ "$2" =~ ^[a-zA-Z0-9\ _.,:/-]{1,60}$ ]] || fail 2 "comment: up to 60 letters, numbers, spaces and _ . , : / -"
+			comment=$2 ; shift ;;
+		log) log=yes ;;
+		accept|drop|reject|ACCEPT|DROP|REJECT) action=${1,,} ;;
+		*) fail 2 "unknown word '$1'" ;;
+	esac
+	shift
+done
+[ "$f1" = "" ] || [ "$f2" = "" ] || [ "$f1" = "$f2" ] || fail 2 "from and to must be both IPv4 or both IPv6"
+rule="$src$dst$sport $proto dport $port"
+[ "$log" = "" ] || rule="$rule log prefix \"$zone : ${comment:+$comment }\""
+rule="$rule counter $action${comment:+ comment \"$comment\"}" ; rule=${rule# }
+#La prova si fa in una tabella a parte: funziona anche a firewall fermo e non carica niente
+err=$(printf 'add table inet firewallo_check\nadd chain inet firewallo_check c\nadd rule inet firewallo_check c %s\n' "$rule" | $NFT -c -f - 2>&1) ||
+	fail 1 "nft refuses the rule: $(grep -o 'Error: .*' <<< "$err" | head -1)"
+lock
+{ cat "$FILE" ; [ "$(tail -c 1 "$FILE" | wc -l)" = 1 ] || echo ; echo "\$NFT \"add rule inet filter $zone ${rule//\"/\\\"}\"" ; } | replace_file "$zone" ||
+	fail 1 "cannot change $FILE"
+LAST_N=0 ; list_zone "$zone" > /dev/null
+rule_done "${CTL_ADDED:-Aggiunta regola}" "$zone" "$LAST_N" "$rule"
+}
+
+do_del () {
+local zone=$1 FILE FIND=$2 FOUND_START="" FOUND_END FOUND_KIND FOUND_TEXT
+[ $# = 2 ] || fail 2 "usage: firewallo-ctl del <zone> <number>"
+[[ "$2" =~ ^[1-9][0-9]*$ ]] || fail 2 "wrong rule number '$2'"
+zone_file "$zone" ; lock
+list_zone "$zone" > /dev/null
+[ "$FOUND_START" != "" ] || fail 1 "there is no rule $2 in $zone"
+[ "$FOUND_KIND" = rule ] || fail 1 "line $FOUND_START of $FILE is not a simple rule, edit the file by hand: $FOUND_TEXT"
+#La riga "#COMMENT:" subito sopra la scriveva il vecchio Add Rule
+[ "$FOUND_START" = 1 ] || ! sed -n "$((FOUND_START-1))p" "$FILE" | grep -q '^#COMMENT:' || FOUND_START=$((FOUND_START-1))
+sed "${FOUND_START},${FOUND_END}d" "$FILE" | replace_file "$zone" || fail 1 "cannot change $FILE, edit it by hand"
+rule_done "${CTL_DELETED:-Tolta regola}" "$zone" "$2" "$FOUND_TEXT"
+}
+
+# ---------- apply, confirm, rollback, save ----------
+# apply mette da parte le regole attive in $APPLY_PREV (firewallo.lib) e prepara un timer di systemd che le rimette:
+# il timer va avanti anche se cade la connessione. confirm toglie il file e il timer.
+# Finché il file c'è le regole sono in prova. Con un riavvio si riparte comunque dalle regole salvate.
+TIMER=firewallo-rollback
+
+seconds_left () {
+local s
+s=$(( $(cat "$DEADLINE" 2>/dev/null || echo 0) - $(date +%s) ))
+[ $s -gt 0 ] && echo $s || echo 0
+}
+# Un comando alla volta: il timer non deve scattare a metà di un apply
+lock () {
+mkdir -p -m 700 "$APPLY_DIR" && exec 9> "$APPLY_DIR/lock" && flock -w 30 9 || fail 1 "another firewallo-ctl is running"
+}
+timer_stop () { systemctl stop $TIMER.timer 2>/dev/null 9>&- ; }
+# Senza i messaggi colorati del menù: una riga di testo
+plain () { sed -E 's/\x1b\[[0-9;]*m//g' | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//' ; }
+# Messaggio finale di un comando riuscito
+done_ok () {
+if [ "$JSON" = yes ] ; then printf '{"ok":true,"message":%s}\n' "$(json_str "$1")" ; else echo "$1" ; fi
+}
+
+do_apply () {
+local secs=${1:-60} out skipped row sep="" json=""
+[[ "$secs" =~ ^[0-9]{2,4}$ ]] && [ $((10#$secs)) -ge 10 ] && [ $((10#$secs)) -le 3600 ] || fail 2 "seconds must be between 10 and 3600"
+secs=$((10#$secs))
+out=$(check_process_firewallo) || fail 1 "$(plain <<< "$out")"
+lock
+#Un secondo apply senza conferma: restano da parte le regole di prima del primo, le ultime confermate
+if ! apply_pending ; then
+	( umask 077 ; { echo "flush ruleset" ; $NFT list ruleset ; } > "$APPLY_PREV.new" ) &&
+	$NFT -c -f "$APPLY_PREV.new" 2>/dev/null || { rm -f "$APPLY_PREV.new" ; fail 1 "cannot save the running rules, nothing was changed" ; }
+	mv "$APPLY_PREV.new" "$APPLY_PREV"
+fi
+#Prima il timer e poi le regole: se le regole chiudono fuori chi le carica, il ritorno è già pronto
+timer_stop
+if ! systemd-run --quiet --collect --unit=$TIMER --on-active="$secs" --timer-property=AccuracySec=1s \
+	"$(readlink -f "$0")" rollback 9>&- 2>/dev/null ; then
+	rollback_now ; fail 1 "cannot start the rollback timer, the new rules were not loaded"
+fi
+echo $(( $(date +%s) + secs )) > "$DEADLINE"
+if ! out=$(FIREWALLO_APPLY=yes /usr/libexec/firewallo/firewallo.nft start 2>&1 9>&-) ; then
+	timer_stop ; rollback_now
+	fail 1 "rules not loaded, the previous ones are still running: $(grep -E 'ERROR' <<< "$out" | plain)"
+fi
+skipped=$(sed -E 's/\x1b\[[0-9;]*m//g' <<< "$out" | grep '^WRONG RULE SKIPPED: ' | sed 's/^WRONG RULE SKIPPED: //')
+if [ "$JSON" = yes ] ; then
+	while IFS= read -r row ; do
+		[ "$row" = "" ] || { json="$json$sep$(json_str "$row")" ; sep=, ; }
+	done <<< "$skipped"
+	printf '{"ok":true,"confirm_within":%s,"skipped":[%s]}\n' "$(seconds_left)" "$json"
+else
+	[ "$skipped" = "" ] || color_text "red" "${CTL_SKIPPED:-Regole sbagliate, saltate:}
+$skipped"
+	color_text "yellow" "${CTL_APPLIED:-Regole caricate. Se non fai \"firewallo-ctl confirm\" tornano quelle di prima. Secondi rimasti:} $(seconds_left)"
+fi
+}
+do_confirm () {
+lock
+apply_pending || fail 1 "nothing to confirm"
+rm -f "$APPLY_PREV" "$DEADLINE" ; timer_stop
+done_ok "${CTL_CONFIRMED:-Regole confermate. Per averle anche al riavvio: firewallo-ctl save.}"
+}
+# Se nft non riprende le regole di prima si caricano quelle di avvio, per non restare con quelle in prova
+rollback_now () {
+$NFT -f "$APPLY_PREV" || /usr/libexec/firewallo/firewallo-boot > /dev/null 9>&- || return 1
+rm -f "$APPLY_PREV" "$DEADLINE"
+}
+do_rollback () {
+lock
+apply_pending || fail 1 "nothing to undo"
+rollback_now || fail 1 "cannot load the previous rules"
+timer_stop
+done_ok "${CTL_ROLLED_BACK:-Sono tornate le regole di prima. I file in /etc/firewallo non sono cambiati.}"
+}
+do_save () {
+local out
+lock
+out=$(save_rules 2>&1 9>&-) || fail 1 "$(plain <<< "$out")"
+done_ok "$(plain <<< "$out")"
+}
+
+# ---------- comando ----------
+JSON=no ; ARGS=()
+for a in "$@" ; do
+	case "$a" in
+		--json) JSON=yes ;;
+		-h|--help) usage ; exit 0 ;;
+		-*) fail 2 "unknown option '$a'" ;;
+		*) ARGS+=("$a") ;;
+	esac
+done
+CMD=${ARGS[0]}
+case "$CMD:${#ARGS[@]}" in
+	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|add:*|del:*) ;;
+	:*) usage >&2 ; exit 2 ;;
+	status:*|list:*|apply:*|confirm:*|rollback:*|save:*) fail 2 "too many arguments for $CMD" ;;
+	*) fail 2 "unknown command '$CMD'" ;;
+esac
+[ "$(id -u)" = 0 ] || fail 1 "must be run as root"
+[ -r "$DIRCONF/firewallo.conf" ] || fail 1 "cannot read $DIRCONF/firewallo.conf"
+source "$DIRLIB/firewallo.lib"
+DEADLINE="$APPLY_DIR/deadline"
+[ -f "$DIRLANG/firewallo.lang.$LANG" ] && source "$DIRLANG/firewallo.lang.$LANG"
+"do_$CMD" "${ARGS[@]:1}"

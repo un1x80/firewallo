@@ -1,0 +1,11 @@
+firewallo (27.1~test5) UNRELEASED; urgency=medium
+
+  * Development version, see CHANGELOG.md for the full list of changes.
+  * nftables only: iptables is no longer supported.
+  * The same rules now filter IPv4 and IPv6.
+  * Files moved out of /usr/local and /etc/init.d, new firewallo.service.
+  * Suricata for the DPI runs in its own firewallo-suricata.service.
+  * Package built with debhelper.
+  * New firewallo-ctl command for scripts.
+
+ -- Matteo Fioriti <fioritim@gmail.com>  Thu, 24 Dec 2026 02:40:00 +0100

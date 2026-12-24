@@ -1,0 +1,18 @@
+#!/usr/bin/make -f
+include /usr/share/dpkg/pkg-info.mk
+
+%:
+	dh $@
+
+# The program shows this version in the menu: debian/changelog is the only place to change it
+execute_after_dh_install:
+	echo 'VERS="$(DEB_VERSION)"' > debian/firewallo/usr/share/firewallo/lib/version
+
+override_dh_auto_test:
+	set -e; for f in usr/sbin/* usr/libexec/firewallo/* usr/share/firewallo/lib/* $$(find usr/share/firewallo/bin -type f); do bash -n $$f; done
+
+# Not enabled at install: with the example interfaces it would lock the user out. saveconf enables it.
+# Never stopped or restarted by an upgrade: the running rules stay in place.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade firewallo.service
+	dh_installsystemd --no-enable firewallo-suricata.service

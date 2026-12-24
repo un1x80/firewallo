@@ -13,14 +13,14 @@ ko()   { echo "  ERRORE  $1"; FAILED=1; }
 check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else ko "$d"; fi; }
 hasnt() { [ -f "$2" ] && ! grep -q -- "$1" "$2"; }
 
-for c in unshare nft dpkg dpkg-deb md5sum; do
+for c in unshare nft dpkg dpkg-deb dpkg-parsechangelog dh md5sum python3; do
     command -v $c >/dev/null || { echo "ERRORE: manca il comando $c"; exit 1; }
 done
 unshare -rn true || { echo "ERRORE: qui non si possono creare reti isolate (unshare -rn)"; exit 1; }
 
 echo "== Sintassi"
-for f in "$REPO"/usr/libexec/firewallo/* "$REPO"/usr/sbin/firewallo "$REPO"/usr/share/doc/firewallo/build.sh \
-         "$REPO"/usr/share/firewallo/lib/* "$REPO"/usr/share/firewallo/bin/*/* "$REPO"/usr/share/firewallo/bin/*.sh; do
+for f in "$REPO"/usr/libexec/firewallo/* "$REPO"/usr/sbin/firewallo* "$REPO"/build.sh "$REPO"/debian/firewallo.p* \
+         "$REPO"/usr/share/firewallo/lib/* "$REPO"/usr/share/firewallo/bin/*/*; do
     [ -f "$f" ] && { bash -n "$f" 2>"$W/syntax" || { ko "${f#"$REPO"/}"; cat "$W/syntax"; }; }
 done
 [ $FAILED = 0 ] && ok "script bash"
@@ -30,8 +30,8 @@ done
 prepare() {
     local d=$W/$1
     mkdir -p "$d"; cp -r "$REPO/etc" "$REPO/usr" "$d/"
-    grep -rlIE '/etc/firewallo|/(usr/share|usr/libexec|var/log|var/lib)/firewallo' "$d" | xargs sed -i -E \
-        -e "s#/(etc|usr/share|usr/libexec|var/log|var/lib)/firewallo#$d/\1/firewallo#g"
+    grep -rlIE '/etc/firewallo|/(usr/share|usr/libexec|var/log|var/lib|run)/firewallo' "$d" | xargs sed -i -E \
+        -e "s#/(etc|usr/share|usr/libexec|var/log|var/lib|run)/firewallo#$d/\1/firewallo#g"
 }
 set_conf() { sed -i "s|^$2=.*|$2=\"$3\"|" "$W/$1/etc/firewallo/firewallo.conf"; }
 load() { # caso backend
@@ -41,13 +41,6 @@ load() { # caso backend
 
 prepare default; prepare debug; set_conf debug DEBUG yes
 prepare baddns; set_conf baddns DNS2 bad.dns
-P='usr/share/firewallo/bin/filter_parser.sh'
-cat > "$W/default/after.sh" <<A
-bash $P lan2fw 10.0.0.0/8 tcp any 10.1.1.1/32 8000:8010 ACCEPT "regola di prova" > p_ok 2>&1; echo \$? > p_ok.rc
-bash $P lan2fw 999.0.0.1 tcp any 10.1.1.1/32 80 ACCEPT x > p_ip 2>&1; echo \$? > p_ip.rc
-bash $P lan2fw 10.0.0.1 tcp any 10.1.1.1/32 80 ACCEPT 'x;touch INIETTATO' > p_inj 2>&1; echo \$? > p_inj.rc
-bash $P lan2fw 10.0.0.1 tcp any > p_args 2>&1; echo \$? > p_args.rc
-A
 # vars: regole scritte a mano con le variabili di firewallo.conf, poi salvataggio per il boot
 prepare vars
 printf '\n$NFT "add rule ip filter lan2fw ip saddr 10.9.9.9 tcp dport 443 counter accept comment \\"ESPLICITA\\""\n' >> "$W/vars/etc/firewallo/filter/lan2fw"
@@ -259,13 +252,129 @@ check "configurazione per iptables: start rifiuta e lascia le regole attive" bas
 senza_iptables() { ! grep -rnE '(^|[^a-z-])ip6?tables(-save|-restore)? +-|\$\{?IPT\b' "$REPO/usr/libexec" "$REPO/usr/sbin" "$REPO/usr/share/firewallo/bin" "$REPO/usr/share/firewallo/lib" "$REPO/ansible"; }
 check "nessun comando iptables rimasto nel programma" senza_iptables
 
-echo "== Aggiunta regole (filter_parser.sh)"
-is() { [ "$(cat "$W/default/$1.rc" 2>/dev/null)" = "$2" ]; }
-check "regola valida applicata" bash -c "grep -q 'dport 8000-8010.*regola_di_prova' '$W/default/rules_after'"
-check "regola valida salvata, uscita 0" bash -c "[ \$(cat '$W/default/p_ok.rc') = 0 ] && grep -q regola_di_prova '$W/default/etc/firewallo/filter/lan2fw'"
-check "IP non valido: errore" is p_ip 1
-check "commento pericoloso: errore" bash -c "[ \$(cat '$W/default/p_inj.rc') = 1 ] && [ ! -e '$W/default/INIETTATO' ]"
-check "argomenti mancanti: errore" is p_args 1
+# ---------- firewallo-ctl ----------
+echo "== firewallo-ctl"
+prepare ctl; C=$W/ctl; echo 'VERS="9.9"' > "$C/usr/share/firewallo/lib/version"
+cat > "$C/etc/firewallo/filter/lan2wan" <<'A'
+#OPEN PORTS
+TCPPORT="22  443" # commento
+UDPPORT=""
+# nft "add rule inet filter lan2wan tcp dport 1 accept"
+nft "add rule ip filter lan2wan ip saddr 10.0.0.1 tcp dport 80 \
+log prefix \"web : \" counter accept"
+$NFT "insert rule inet filter FORWARD udp dport 443 reject"
+touch ESEGUITO
+A
+cat > "$C/prova.sh" <<A
+ctl() { bash usr/sbin/firewallo-ctl "\$@"; }
+ctl --json status > fermo.json
+ctl --json list lan2wan > zona.json; ctl list lan2wan > zona.txt; ctl --json list > tutte.json
+ctl list ../firewallo.conf > /dev/null 2>&1; echo \$? > zona.rc
+ctl --json pippo > err.json; echo \$? > cmd.rc
+bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; rm -f ESEGUITO
+ctl --json status > attivo.json; ctl status > attivo.txt
+ctl --json list > /dev/null; [ ! -e ESEGUITO ]; echo \$? > esegue.rc
+mkdir -p var/lib/firewallo; { echo flush ruleset; nft list ruleset; } > var/lib/firewallo/rules.nft
+ctl --json status > salvato.json
+A
+( cd "$C" && timeout 60 unshare -rn bash prova.sh ) > "$C/out" 2>&1
+json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not ($2))" "$C/$1"; }
+check "status: fermo" json fermo.json 'd["ok"] and d["running"] is False and d["saved"] is None'
+check "status: attivo ma mai salvato" json attivo.json 'd["running"] and d["saved"] is False and any(m["level"]=="error" for m in d["messages"])'
+check "status: versione, messaggi senza colori" json attivo.json 'd["version"]=="9.9" and not any("\x1b" in m["text"] for m in d["messages"])'
+check "status: regole salvate riconosciute" json salvato.json 'any(m["level"]=="ok" for m in d["messages"])'
+check "status: testo per chi legge" grep -q 'Firewall attivo' "$C/attivo.txt"
+check "list: porte" json zona.json 'd["zones"][0]["tcp"]==["22","443"] and d["zones"][0]["udp"]==[]'
+check "list: regola su due righe, commenti saltati" json zona.json 'd["zones"][0]["rules"][0]=={"n":1,"line":5,"type":"rule","chain":"lan2wan","text":"ip saddr 10.0.0.1 tcp dport 80 log prefix \"web : \" counter accept"}'
+check "list: catena diversa e righe che non sono regole" json zona.json '[(r["n"],r["type"],r["chain"]) for r in d["zones"][0]["rules"]][1:]==[(2,"rule","FORWARD"),(3,"other","")]'
+check "list: tutte le zone" json tutte.json 'len(d["zones"])==26'
+check "list: i file non vengono eseguiti" grep -qx 0 "$C/esegue.rc"
+check "errori: uscita 2 e JSON valido" bash -c "grep -qx 2 '$C/zona.rc' && grep -qx 2 '$C/cmd.rc' && python3 -I -m json.tool '$C/err.json'"
+
+echo "== firewallo-ctl add, del"
+prepare add; C=$W/add
+cat > "$C/prova.sh" <<'A'
+F=etc/firewallo/filter/lan2wan
+ctl() { usr/sbin/firewallo-ctl "$@"; }
+n=0; no() { n=$((n+1)); ctl "$@" > no$n.out 2>&1; echo "$? $*" >> no.rc; }
+printf 'TCPPORT="22"\nUDPPORT=""\n#MIO COMMENTO' > $F; chmod 640 $F
+ctl --json add lan2wan tcp 8000:8010 from 10.0.0.0/8 to 10.1.1.1 sport any comment "regola di prova" log ACCEPT > uno.json
+ctl add lan2wan udp 53 > /dev/null; ctl add lan2wan tcp 25 from fd00::/8 drop > /dev/null
+stat -c %a $F > modo; cp $F prima_no
+no add lan2wan tcp 80 from 999.0.0.1; no add lan2wan tcp 80 from host.example; no add lan2wan tcp 70000; no add lan2wan tcp 90-80
+no add lan2wan tcp 80 comment 'x";touch INIETTATO;"'; no add lan2wan tcp 80 comment '$(touch INIETTATO)'; no add lan2wan icmp 80
+no add lan2wan tcp 80 from 10.0.0.1 to fd00::1; no add lan2wan tcp 80 pippo; no add lan2wan tcp; no add ../nat/x tcp 80; no add dpi tcp 80
+no add lan2wan tcp 80 from fd00::/200; no del lan2wan 9; no del lan2wan; no del lan2wan x
+cmp $F prima_no > /dev/null; echo $? > intatto.rc
+bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; nft list chain inet filter lan2wan > attive
+printf '#COMMENT:vecchia\nnft "add rule ip filter lan2wan ip saddr 10.7.7.7 \\\ncounter accept"\nif true ; then\nnft "add rule inet filter lan2wan tcp dport 99 accept"\nfi\n' >> $F
+ctl --json list lan2wan > lista.json
+no del lan2wan 5; no del lan2wan 6
+ctl --json del lan2wan 4 > del4.json; ctl del lan2wan 1 > /dev/null; ctl --json list lan2wan > dopo.json; cp $F file_dopo
+A
+( cd "$C" && timeout 60 unshare -rn bash prova.sh ) > "$C/out" 2>&1
+check "add: regola scritta e numerata" json uno.json 'd["zone"]=="lan2wan" and d["n"]==1 and "dport 8000-8010" in d["text"]'
+check "add: start la carica, IPv4, IPv6 e senza indirizzo" bash -c "grep -q '10.1.1.1.*dport 8000-8010.*regola di prova' '$C/attive' && grep -q 'fd00::/8.*dport 25.*drop' '$C/attive' && grep -q 'udp dport 53.*accept' '$C/attive' && ! grep -q WRONG '$C/start.out'"
+check "add: il resto del file e i permessi restano" bash -c "grep -qx 640 '$C/modo' && grep -qx '#MIO COMMENTO' '$C/prima_no'"
+check "add e del sbagliati: tutti rifiutati, file intatto" bash -c "[ \$(wc -l < '$C/no.rc') = 18 ] && ! grep -q '^0' '$C/no.rc' && grep -qx 0 '$C/intatto.rc'"
+check "add: commento pericoloso non eseguito" test ! -e "$C/INIETTATO"
+check "del: toglie la regola giusta, anche su due righe" json del4.json '"10.7.7.7" in d["text"]'
+check "del: le altre restano, con i numeri nuovi" json dopo.json '[r["text"].split(" counter")[0] for r in d["zones"][0]["rules"] if r["type"]=="rule"]==["udp dport 53","ip6 saddr fd00::/8 tcp dport 25","tcp dport 99 accept"]'
+check "del: il commento del vecchio Add Rule va via, quello dell'utente no" bash -c "! grep -q vecchia '$C/file_dopo' && grep -qx '#MIO COMMENTO' '$C/file_dopo'"
+check "del: copia del file di prima" bash -c "ls '$C/var/lib/firewallo/backup/lan2wan'"
+
+echo "== firewallo-ctl apply, confirm, rollback, save"
+# systemd qui non c'è: systemd-run finto aspetta 3 secondi (o fallisce, se esiste il file "rotto") e systemctl stop lo ferma
+prepare apply; C=$W/apply; mkdir "$C/bin"
+cat > "$C/bin/systemd-run" <<A
+#!/bin/bash
+echo "\$*" >> "$C/systemd-run.args"; [ ! -e "$C/rotto" ] || exit 1
+setsid bash -c 'sleep 3; exec "\$@" > "$C/timer.out" 2>&1' _ "\${@: -2}" > /dev/null 2>&1 &
+echo \$! > "$C/timer.pid"
+A
+cat > "$C/bin/systemctl" <<A
+#!/bin/bash
+#Dal timer stesso non deve uccidere nulla: systemd ferma il timer, non il servizio già partito
+[ "\$1" != stop ] || [ ! -e "$C/timer.pid" ] || pkill -P "\$(cat "$C/timer.pid")" sleep
+exit 0
+A
+chmod +x "$C"/bin/*
+cat > "$C/prova.sh" <<A
+export PATH="$C/bin:\$PATH"
+ctl() { usr/sbin/firewallo-ctl "\$@"; }
+regole() { nft list ruleset | sed -E 's/packets [0-9]+ bytes [0-9]+//'; }
+porta() { sed -i "s/^TCPPORT=.*/TCPPORT=\"\$1\"/" etc/firewallo/filter/lan2fw; }
+con() { regole | grep -c "dport.*\$1"; }
+prova() { local n=\$1; shift; "\$@" > \$n.out 2>&1; echo \$? > \$n.rc; }
+bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; regole > prima
+porta "22 7001"; printf '\nnft "add rule inet filter lan2fw sbagliata"\n' >> etc/firewallo/filter/lan2fw
+prova apply ctl --json apply; con 7001 > apply.con; ctl --json status > pend.json
+prova salva_no ctl save; prova secondi ctl apply 5
+porta "22 7002"; prova apply2 ctl --json apply 90
+sleep 5; regole > tornate; cat etc/firewallo/filter/lan2fw > file_dopo; prova niente ctl confirm
+porta "22 7003"; ctl apply > /dev/null; prova conferma ctl --json confirm; sleep 4; con 7003 > conferma.con
+prova salva ctl --json save; grep -c 7003 var/lib/firewallo/rules.nft > salva.con
+porta "22 7004"; ctl apply > /dev/null; prova subito ctl rollback; con 7004 > subito.con; con 7003 >> subito.con
+touch rotto; prova rotto ctl apply; con 7004 > rotto.con; rm rotto
+ctl apply > /dev/null; bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; sleep 4; con 7004 > menu.con
+nft flush ruleset; ctl apply > /dev/null; ctl rollback > /dev/null; nft list ruleset > vuoto
+A
+( cd "$C" && timeout 80 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
+rc() { grep -qx "$2" "$C/$1"; }
+check "apply: regole nuove caricate, quella sbagliata saltata e detta" json apply.out 'd["ok"] and 50<d["confirm_within"]<=60 and len(d["skipped"])==1 and "sbagliata" in d["skipped"][0] and open(sys.argv[1].replace("out","con")).read().strip()!="0"'
+check "apply: status dice quanti secondi restano" json pend.json 'd["running"] and 0<d["pending"]<=60'
+check "apply: il timer è preparato con i secondi chiesti" bash -c "grep -q -- '--on-active=60 ' '$C/systemd-run.args' && grep -q -- '--on-active=90 ' '$C/systemd-run.args'"
+check "apply: secondi fuori misura, uscita 2" rc secondi.rc 2
+check "save: rifiutato prima della conferma" bash -c "grep -qx 1 '$C/salva_no.rc' && grep -q confirm '$C/salva_no.out'"
+check "senza conferma: tornano da sole le regole di prima, anche dopo due apply" cmp "$C/prima" "$C/tornate"
+check "senza conferma: i file restano come li ha scritti l'utente" grep -q 7002 "$C/file_dopo"
+check "confirm senza apply: errore" rc niente.rc 1
+check "confirm: le regole nuove restano" bash -c "grep -qx 0 '$C/conferma.rc' && ! grep -qx 0 '$C/conferma.con'"
+check "save: dopo la conferma salva" bash -c "grep -qx 0 '$C/salva.rc' && ! grep -qx 0 '$C/salva.con' && python3 -I -m json.tool '$C/salva.out'"
+check "rollback: torna subito indietro" bash -c "grep -qx 0 '$C/subito.rc' && [ \$(sed -n 1p '$C/subito.con') = 0 ] && [ \$(sed -n 2p '$C/subito.con') != 0 ]"
+check "timer che non parte: errore, regole nuove non caricate" bash -c "grep -qx 1 '$C/rotto.rc' && grep -qx 0 '$C/rotto.con'"
+check "start dal menù dopo apply: resta quello" bash -c "! grep -qx 0 '$C/menu.con'"
+check "apply a firewall fermo: rollback torna a fermo" test ! -s "$C/vuoto"
 
 # ---------- Controllo di firewallo.conf ----------
 echo "== Controllo di firewallo.conf"
@@ -292,17 +401,17 @@ check "avvio: avvisi stampati, nessun errore" bash -c "grep -q 'non esistono' '$
 
 # ---------- Aggiornamento .deb ----------
 echo "== Aggiornamento .deb"
-VERS=$(. "$REPO/usr/share/firewallo/lib/version"; echo "$VERS")
+VERS=$(dpkg-parsechangelog -l "$REPO/debian/changelog" -S Version)
 build() { # sorgente nome
-    mkdir -p "$W/deb_$2"; timeout 60 bash "$1/usr/share/doc/firewallo/build.sh" batch "$W/deb_$2" > "$W/deb_$2/log" 2>&1 </dev/null && mv "$W/deb_$2"/*.deb "$W/$2.deb"
+    mkdir -p "$W/deb_$2"; timeout 60 bash $(ls "$1/build.sh" 2>/dev/null || echo "$1/usr/share/doc/firewallo/build.sh batch") "$W/deb_$2" > "$W/deb_$2/log" 2>&1 </dev/null && mv "$W/deb_$2"/*.deb "$W/$2.deb"
 }
-tree() { mkdir -p "$W/src_$1"; cp -r "$REPO/etc" "$REPO/usr" "$W/src_$1/"; }
+tree() { mkdir -p "$W/src_$1"; cp -r "$REPO/etc" "$REPO/usr" "$REPO/debian" "$REPO/build.sh" "$REPO/CHANGELOG.md" "$W/src_$1/"; }
 # vecchia: VERS ancora in firewallo.conf e valori predefiniti diversi; prev: cambia solo il programma
 tree vecchia; tree prev
 # reale: la 24.9.1.11 vera, con i percorsi di prima (/usr/local, /etc/init.d) e le regole salvate in /etc/nftables.conf
 REALE=no; mkdir "$W/src_reale"
 git -C "$REPO" archive e054d46 etc usr 2>/dev/null | tar -x -C "$W/src_reale" 2>/dev/null && [ -d "$W/src_reale/usr/local/firewallo" ] && REALE=yes
-for t in vecchia prev; do echo 'VERS="0.1"' > "$W/src_$t/usr/share/firewallo/lib/version"; done
+for t in vecchia prev; do sed -i '1s/(.*)/(0.1)/' "$W/src_$t/debian/changelog"; done
 sed -i '1a VERS="0.1"' "$W/src_vecchia/etc/firewallo/firewallo.conf"
 build "$REPO" nuova & build "$W/src_vecchia" vecchia & build "$W/src_prev" prev & { [ $REALE = no ] || build "$W/src_reale" reale; } & wait
 if [ ! -f "$W/nuova.deb" ] || [ ! -f "$W/vecchia.deb" ] || [ ! -f "$W/prev.deb" ]; then
@@ -364,6 +473,13 @@ else
         check "dalla 24.9.1.11 vera: suricata.yaml di Debian rimesso" grep -qx '# DEBIAN' "$O/etc/suricata/suricata.yaml"
         check "suricata.yaml modificato dall'utente: conservato" bash -c "grep -q MIO_YAML '$W/root_reale2/etc/suricata/suricata.yaml' && [ \$(cat '$W/root_reale2.rc') = 0 ]"
     fi
+    # Rimozione: configurazione e regole salvate restano; purge: non resta niente
+    P=$W/root_prev; echo regole > "$P/var/lib/firewallo/rules.nft"
+    unshare -r dpkg --root="$P" --log=/dev/null --force-depends --force-script-chrootless -r firewallo >> "$P.log" 2>&1; echo $? > "$W/rm.rc"
+    check "rimozione: configurazione e regole salvate restano" bash -c "[ \$(cat '$W/rm.rc') = 0 ] && [ -s '$P/etc/firewallo/firewallo.conf' ] && [ -s '$P/var/lib/firewallo/rules.nft' ] && [ ! -e '$P/usr/sbin/firewallo' ]"
+    unshare -r dpkg --root="$P" --log=/dev/null --force-depends --force-script-chrootless -P firewallo >> "$P.log" 2>&1; echo $? > "$W/purge.rc"
+    check "purge: non resta niente" bash -c "[ \$(cat '$W/purge.rc') = 0 ] && [ ! -e '$P/etc/firewallo' ] && [ ! -e '$P/var/lib/firewallo' ] && [ ! -e '$P/var/log/firewallo' ]"
+    if command -v lintian >/dev/null; then check "lintian: nessun errore" bash -c "! lintian '$W/nuova.deb' 2>&1 | grep '^E:'"; fi
     [ $FAILED = 0 ] || tail -n 15 "$W"/root_*.log
 fi
 

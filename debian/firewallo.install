@@ -1,0 +1,7 @@
+etc/firewallo
+etc/logrotate.d/firewallo etc/logrotate.d
+usr/lib/systemd
+usr/libexec/firewallo
+usr/sbin/firewallo
+usr/sbin/firewallo-ctl
+usr/share/firewallo

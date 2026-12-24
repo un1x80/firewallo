@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+# Una configurazione per iptables: ci si ferma prima di cambiare qualsiasi file
+CONF="${DPKG_ROOT:-}/etc/firewallo/firewallo.conf"
+# shellcheck disable=SC2016
+if [ -f "$CONF" ] && bash -c '. "$1" ; [ "$NFT" = "" ] && [ "$IPT" != "" ]' preinst "$CONF" >/dev/null 2>&1; then
+  echo "firewallo: this version supports nftables only, but $CONF is set to iptables."
+  echo "firewallo: nothing was changed. Stay on version 24.9.2, or first switch to nftables:"
+  echo "firewallo: menu nft-iptables -> nftables, convert your own iptables rules, start, saveconf. Then upgrade."
+  exit 1
+fi
+
+#DEBHELPER#

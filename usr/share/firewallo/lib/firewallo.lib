@@ -1,4 +1,4 @@
-#!/bin/bash
+# shellcheck shell=bash
 #
 # Copyright (C) 2024 Matteo Fioriti
 #
@@ -88,6 +88,11 @@ fi
 #Regole salvate con saveconf, le carica firewallo.service al boot
 RULES_SAVED="/var/lib/firewallo/rules.nft"
 
+#Regole in prova: "firewallo-ctl apply" mette qui quelle di prima, "confirm" toglie il file
+APPLY_DIR="/run/firewallo"
+APPLY_PREV="$APPLY_DIR/previous.nft"
+apply_pending () { [ -s "$APPLY_PREV" ] ; }
+
 #Esito dell'ultimo start/stop. Le versioni fino alla 24.9.2 lo scrivevano in /etc/firewallo
 if [ "$LOGF" = "" ] || [ "$LOGF" = "/etc/firewallo/status.log" ] ; then
 	LOGF="/var/log/firewallo/status.log"
@@ -163,6 +168,9 @@ save_rules () {
 local saved tmp
 [ "$NFT" != "" ] || return 1
 saved=${NFT_SAVED:-$RULES_SAVED}
+if apply_pending ; then
+	color_text "red" "${SAVE_PENDING_APPLY:-ERRORE: regole in prova, non salvate. Prima: firewallo-ctl confirm.}" ; return 1
+fi
 if ! fw_running ; then
 	color_text "red" "${SAVE_NOT_RUNNING:-ERRORE: firewall non avviato, regole non salvate.}" ; return 1
 fi

@@ -95,21 +95,39 @@ Execute **Firewallo** from a root shell and select an option from the configurat
 
 ### Main Menu
 
-![Firewallo Main Menu](./usr/share/doc/firewallo/firewallo_main_menu.png)
+![Firewallo Main Menu](./docs/firewallo_main_menu.png)
 
 ### Starting Firewall
 
-![Firewallo Start](./usr/share/doc/firewallo/firewallo_starting.png)
+![Firewallo Start](./docs/firewallo_starting.png)
 
 ---
 
+## ⌨️ Commands for scripts
+
+`firewallo-ctl` does the main operations without the menu; with `--json` the answer is JSON.
+
+```bash
+firewallo-ctl status
+firewallo-ctl list lan2wan
+firewallo-ctl add lan2wan tcp 8090 from 10.0.0.0/24 comment "web app"
+firewallo-ctl del lan2wan 3
+firewallo-ctl apply      # load the rules: without a confirm within 60 seconds the previous ones come back
+firewallo-ctl confirm
+firewallo-ctl save       # load them at boot too
+```
+
+All the options are in `man firewallo-ctl`.
+
 ## 🛠️ Build and test
+
+The package is built with debhelper: `apt install --no-install-recommends debhelper`.
 
 ```bash
 git clone -b next https://github.com/un1x80/firewallo.git
 cd firewallo
 tests/run.sh                                  # local tests: no root, the PC firewall is not touched
-usr/share/doc/firewallo/build.sh batch /tmp   # build the .deb in /tmp, no root, no prompts
+./build.sh /tmp                               # build the .deb in /tmp, no root, no prompts
 ```
 
 ---
@@ -133,5 +151,8 @@ If the new rules lock Ansible out, the previous ones come back by themselves. Cu
 ## 💣 Uninstall
 
 ```bash
-apt autoremove firewallo -y
+apt remove firewallo   # keeps your configuration and the saved rules
+apt purge firewallo    # deletes them too
 ```
+
+The rules already loaded stay active until the next reboot.

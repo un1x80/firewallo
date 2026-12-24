@@ -502,6 +502,9 @@ mkdir -p "$(dirname "$LOGF")" 2> /dev/null
 ERRORI=$(mktemp)
 trap 'rm -f "$ERRORI"' EXIT
 
+#start, stop e reset dal menù valgono come scelta definitiva: le regole di prima di "firewallo-ctl apply" non tornano più
+[ "$FIREWALLO_APPLY" = yes ] || case "$1" in start|stop|reset) rm -f "$APPLY_PREV" ;; esac
+
 case "$1" in
    'start')
 	#Con una vecchia configurazione per iptables mi fermo prima di toccare le regole attive

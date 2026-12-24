@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "purge" ]; then
+  rm -rf "${DPKG_ROOT:-}/var/lib/firewallo" "${DPKG_ROOT:-}/var/log/firewallo"
+  rm -f "${DPKG_ROOT:-}/etc/firewallo/suricata/block.rules" "${DPKG_ROOT:-}/etc/firewallo/suricata/block.rules.bck"
+  for d in suricata filter ""; do
+    rmdir "${DPKG_ROOT:-}/etc/firewallo/$d" 2>/dev/null || true
+  done
+fi
+
+#DEBHELPER#

@@ -1,0 +1,105 @@
+.TH FIREWALLO-CTL 8 "December 2026" "firewallo" "System Administration"
+.SH NAME
+firewallo-ctl \- control firewallo from scripts
+.SH SYNOPSIS
+.B firewallo-ctl
+.RB [ \-\-json ]
+.B status
+.br
+.B firewallo-ctl
+.RB [ \-\-json ]
+.B list
+.RI [ zone ]
+.br
+.B firewallo-ctl
+.RB [ \-\-json ]
+.B add
+.I zone
+.BR tcp | udp
+.I port
+.RB [ from
+.IR address ]
+.RB [ to
+.IR address ]
+.RB [ sport
+.IR port ]
+.RB [ comment
+.IR text ]
+.RB [ log ]
+.RB [ accept | drop | reject ]
+.br
+.B firewallo-ctl
+.RB [ \-\-json ]
+.B del
+.I zone number
+.br
+.B firewallo-ctl
+.RB [ \-\-json ]
+.B apply
+.RI [ seconds ]
+.br
+.B firewallo-ctl
+.RB [ \-\-json ]
+.BR confirm | rollback | save
+.SH DESCRIPTION
+Runs one command and exits, without the menu and without questions. It must be run as root.
+.TP
+.B status
+tells if the firewall is running, if the running rules are saved for the next boot, and the problems found in the
+configuration
+.TP
+.BI list " zone"
+shows the open ports and the numbered rules written in
+.IR /etc/firewallo/filter ,
+for example
+.BR "firewallo-ctl list lan2wan" .
+Without a zone it shows all of them. The files are read, not executed. They may differ from the running rules
+until the next start
+.TP
+.B add
+check a rule with nft and write it at the end of the file of its zone.
+.I port
+is a number, a range like 8000\-8010, or any. Without addresses the rule applies to IPv4 and IPv6.
+Without an action it accepts the traffic. For example:
+.IP
+firewallo-ctl add lan2wan tcp 8090 from 10.0.0.0/24 comment "web app"
+.TP
+.BI del " zone number"
+delete the rule with that number in
+.BR list .
+The numbers of the following rules change
+.IP
+.BR add " and " del
+change only the file, the running rules change with
+.BR apply .
+The previous version of the file is kept in
+.I /var/lib/firewallo/backup
+.TP
+.BI apply " seconds"
+load the rules written in
+.IR /etc/firewallo ,
+as the start menu entry does: wrong rules are reported and skipped. Without a
+.B confirm
+within the given seconds (default 60) the previous rules come back, even if the connection was lost.
+Only the nftables rules go back: routes, kernel settings and the files in
+.I /etc/firewallo
+stay as they are
+.TP
+.B confirm
+keep the rules loaded by
+.B apply
+.TP
+.B rollback
+go back to the previous rules without waiting
+.TP
+.B save
+load the running rules at boot too. Refused while they are waiting for a
+.B confirm
+.SH OPTIONS
+.TP
+.B \-\-json
+write the answer as JSON
+.SH EXIT STATUS
+0 success, 1 error, 2 wrong command line
+.SH SEE ALSO
+.BR firewallo (8)
