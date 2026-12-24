@@ -90,6 +90,12 @@ systemctl() { :; }
 NFT_SAVED=\$PWD/saved
 save_rules > save_ok 2>&1; echo \$? > save_ok.rc
 cp saved saved_running
+save_status > /dev/null 2>&1; echo \$? > status_uguali.rc
+#Le stesse regole scritte da un nft più vecchio, poi un file a cui manca davvero una regola
+sed 's/ burst 5 packets//' saved_running > saved; cmp -s saved saved_running; echo \$? > status_diverso.rc
+save_status > /dev/null 2>&1; echo \$? > status_vecchio.rc
+grep -v ESPLICITA saved_running > saved; save_status > /dev/null 2>&1; echo \$? > status_manca.rc
+cp saved_running saved
 bash etc/init.d/firewallo.$2 stop > /dev/null 2>&1
 save_rules > save_stop 2>&1; echo \$? > save_stop.rc
 A
@@ -179,6 +185,10 @@ saved_ok() { # caso testo_atteso
 echo "== Salvataggio per il boot (save_rules)"
 check "nftables: il file inizia con flush ruleset" bash -c "[ \"\$(sed -n 2p '$W/vars/saved')\" = 'flush ruleset' ]"
 check "nftables: regole attive salvate, file intatto dopo lo stop" saved_ok vars 'comment "ESPLICITA"'
+status() { [ "$(cat "$W/vars/status_$1.rc")" = "$2" ]; }
+check "avviso modifiche non salvate: no, se le regole sono uguali" status uguali 1
+check "avviso modifiche non salvate: no, se cambia solo la notazione di nft" bash -c "[ \$(cat '$W/vars/status_diverso.rc') = 1 ] && [ \$(cat '$W/vars/status_vecchio.rc') = 1 ]"
+check "avviso modifiche non salvate: sì, se manca una regola" status manca 0
 echo "== Solo nftables"
 check "configurazione per iptables: start rifiuta e lascia le regole attive" bash -c "[ \$(cat '$W/atomico/ipt.rc') = 1 ] && grep -q 'no longer supported' '$W/atomico/out_ipt' && cmp '$W/atomico/rules_ko' '$W/atomico/rules_ipt'"
 senza_iptables() { ! grep -rnE '(^|[^a-z-])ip6?tables(-save|-restore)? +-|\$\{?IPT\b' "$REPO/etc/init.d" "$REPO/usr/sbin" "$REPO/usr/local/firewallo/bin" "$REPO/usr/local/firewallo/lib" "$REPO/usr/local/firewallo/ansible"; }

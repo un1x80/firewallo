@@ -66,7 +66,7 @@ sed -e "s|/etc/suricata/rules|$D/rules|" -e "s|/var/log/suricata/|$D/log/|" -e "
 start_suricata() {
     rm -f $D/log/suricata.log
     ip netns exec ${P}rt suricata -q 0 -c $D/s.yaml --pidfile $D/s.pid -D > $D/s.out 2>&1
-    for i in $(seq 1 60); do grep -q 'engine started' $D/log/suricata.log 2>/dev/null && return 0; sleep 1; done
+    for i in $(seq 1 60); do grep -qi 'engine started' $D/log/suricata.log 2>/dev/null && return 0; sleep 1; done
     cat $D/s.out $D/log/suricata.log 2>/dev/null | tail -5; return 1
 }
 start_suricata && ok "Suricata parte con suricata.yaml di firewallo" || ko "Suricata parte con suricata.yaml di firewallo"
@@ -131,6 +131,21 @@ kill -USR2 "$(cat $D/s.pid)"
 for i in $(seq 1 30); do [ "$(grep -c 'rule reload complete\|Reloading rules: done\|reload complete' $D/log/suricata.log)" -gt 0 ] && break; sleep 1; done
 sleep 1
 is "dopo lo sblocco www.facebook.com passa" "$(tls 10.9.2.2 443 www.facebook.com)" PASSA
+
+echo "== Suricata riavviato con una connessione aperta"
+pkill -f "s_server -accept 443 .*$D/" 2>/dev/null; sleep 0.3
+ip netns exec ${P}sv openssl s_server -accept 443 -cert $D/c -key $D/k -www -quiet > /dev/null 2>&1 &
+sleep 0.7; rm -f $D/vai
+#Si collega subito, la richiesta parte solo dopo il riavvio di Suricata
+( for i in $(seq 1 90); do [ -f $D/vai ] && break; sleep 0.5; done; printf 'GET / HTTP/1.0\r\n\r\n'; sleep 5 ) |
+    ip netns exec ${P}cl timeout 60 openssl s_client -connect 10.9.2.2:443 -servername example.org -quiet > $D/aperta 2>/dev/null &
+APERTA=$!; sleep 2
+SPID=$(cat $D/s.pid); kill "$SPID"; for i in $(seq 1 20); do kill -0 "$SPID" 2>/dev/null || break; sleep 1; done
+start_suricata || ko "Suricata riparte"
+touch $D/vai; wait $APERTA
+is "la connessione già aperta continua" "$(grep -q 'HTTP/1.0 200' $D/aperta && echo PASSA || echo BLOCCATO)" PASSA
+is "quelle nuove passano" "$(tls 10.9.2.2 443 example.org)" PASSA
+is "quelle nuove sono ancora controllate (DNS)" "$(ip netns exec ${P}cl python3 $D/ask.py 10.9.2.2 53 dns)" BLOCCATO
 
 echo "== Suricata fermo"
 SPID=$(cat $D/s.pid); kill "$SPID"; for i in $(seq 1 20); do kill -0 "$SPID" 2>/dev/null || break; sleep 1; done

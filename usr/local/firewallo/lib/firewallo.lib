@@ -92,6 +92,12 @@ sed -E -e '/^[[:space:]]*(#|flush ruleset[[:space:]]*$|$)/d' \
        -e 's/ expires [0-9dhms]+//g'
 }
 
+#Regole di un file scritte come le scrive il nft installato: ogni versione ha la sua notazione (Debian 12 e 13).
+#Si caricano in una rete isolata, il firewall non viene toccato
+rules_rewrite () {
+unshare -n bash -c "$NFT -f \"\$1\" && $NFT list ruleset" _ "$1" 2>/dev/null
+}
+
 #Dice se le regole attive sono quelle che "saveconf" fa caricare al boot.
 #Ritorna 0 se c'è da salvare, 1 se no. NFT_SAVED serve ai test.
 save_status () {
@@ -107,7 +113,8 @@ if [ "$running" = "" ] ; then
 elif [ ! -s "$saved" ] ; then
 	color_text "red" "${SAVE_NEVER:-Regole mai salvate: al boot non si carica nulla. Usa saveconf.}"
 	pending=0
-elif [ "$running" != "$(rules_normalize < "$saved")" ] ; then
+elif [ "$running" != "$(rules_normalize < "$saved")" ] &&
+     [ "$running" != "$(rules_rewrite "$saved" | rules_normalize)" ] ; then
 	color_text "red" "${SAVE_PENDING:-Modifiche non salvate: al boot tornano le regole del} $(date -r "$saved" '+%d/%m/%Y %H:%M'). ${SAVE_USE_SAVECONF:-Usa saveconf.}"
 	pending=0
 else

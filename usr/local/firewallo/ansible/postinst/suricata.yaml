@@ -105,6 +105,8 @@ stream:
   memcap: 64mb
   checksum-validation: no
   inline: auto
+  # Connessioni già aperte quando Suricata parte: passano senza controllo. Suricata 7 altrimenti le blocca
+  midstream-policy: ignore
   reassembly:
     memcap: 256mb
     depth: 1mb

@@ -21,6 +21,11 @@ more than a small fix: there will be no 24.9.1.11 release. **This is the last ve
 
 - DPI works with nftables only. With iptables, "Protocol block" and "Network dpi Filter" now stop and say so:
   before, a site could be added to the blocks but no traffic reached Suricata, so nothing was blocked.
+- After upgrading Debian 12 to 13 the menu said "unsaved changes" although the saved rules were the same: the newer
+  nftables writes some of them differently. The saved file is now compared as the installed nftables writes it.
+- DPI with Suricata 7 (Debian 13): connections that were already open when Suricata started were dropped.
+  They now continue unchecked; new connections are checked as before. A customized `suricata.yaml` is kept as it is:
+  add `midstream-policy: ignore` under `stream:` yourself.
 
 ### 24.9.1.11~test2 (2026-12-22)
 
