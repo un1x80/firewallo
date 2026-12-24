@@ -165,3 +165,6 @@ SAVE_PENDING_APPLY="ERROR: rules on trial, not saved. First run: firewallo-ctl c
 CTL_USE_APPLY="To activate the change: firewallo-ctl apply"
 CTL_ADDED="Added rule"
 CTL_DELETED="Deleted rule"
+CTL_EDITED="Changed rule"
+CTL_MOVED="Moved rule"
+CTL_IMPORTED="Configuration restored, the previous one is in"

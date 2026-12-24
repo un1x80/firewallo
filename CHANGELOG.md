@@ -29,8 +29,8 @@ The release notes on GitHub are taken from here.
   else, enable it again: the two can run together. A customized `/etc/suricata/suricata.yaml` is kept but no longer used.
 - Default configuration: the DMZ can no longer reach the LAN on ports 80 and 443. On upgrade this also applies to you if you
   never changed `/etc/firewallo/filter/dmz2lan`: if you need those ports, put them back in `TCPPORT`.
-- New command `firewallo-ctl` for scripts, without the menu: `status`, `list [zone]`,
-  `add`, `del`, `apply`, `confirm`, `rollback` and `save`, with `--json`. After `apply` the previous rules come back by themselves unless
+- New command `firewallo-ctl` for scripts, without the menu: it does everything the menu
+  does (rules, ports, NAT, DPI, configuration files, logs, backup), with `--json`. After `apply` the previous rules come back by themselves unless
   you `confirm` within 60 seconds. See `man firewallo-ctl`.
 - Ansible playbooks use `firewallo-ctl`: `filter_parser.sh` is gone. Add Rule takes the same fields, and IPv6 addresses too.
 - The package is built with debhelper (`debian/`) and has a manual page: `man firewallo`. `build.sh` now takes only the

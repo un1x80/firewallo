@@ -27,15 +27,45 @@ usage: firewallo-ctl [--json] <command>
   status          running or stopped, saved or not, problems found
   list [zone]     ports and rules in the configuration files, e.g. list lan2wan
                   (without a zone: all of them)
+  conf            interfaces, networks and DNS; conf set <name> <value> changes one,
+                  e.g. conf set WANIF "ens19 ppp0"
+  port <add|del> <zone> <tcp|udp> <port>
+                  open or close a port for everybody (TCPPORT, UDPPORT)
   add <zone> <tcp|udp> <port|from-to|any> [from <address>] [to <address>] [sport <port>]
       [comment <text>] [log] [accept|drop|reject]
                   write a rule in the configuration file, e.g. add lan2wan tcp 8090
+  add <zone> rule <text>
+                  write any nftables rule, e.g. add lan2wan rule "meta l4proto icmp accept"
+  edit <zone> <n> <the same words as add>
+                  replace rule number n, which keeps its place
+  move <zone> <n> <new n>
+                  move a rule: the first one that matches wins
   del <zone> <n>  delete rule number n of "list"
+  nat             NAT rules
+  nat dnat <interface> <tcp|udp> <port> <address> [toport <port>] [from <address>] [comment <text>] [log]
+  nat <masquerade|snat <address>> <interface> <source> [<tcp|udp> <port>] [comment <text>] [log]
+  nat edit <n> <dnat|masquerade|snat ...>
+  nat move <n> <new n>
+  nat del <n>
+  dpi             traffic sent to Suricata, blocked services and services that can be blocked
+  dpi add <name> <from> <to> [tcp|udp] [port <port>] [sport <port>] [noquic]
+  dpi del <name>
+  dpi <block|unblock> <service>
+                  effective at once, the other changes need apply
   apply [seconds] load the rules in the configuration files; without a confirm within
                   60 seconds (10-3600) the previous rules come back
   confirm         keep the rules loaded by apply
   rollback        go back to the previous rules now
   save            load the running rules at boot too
+  stop, reset     open the firewall: everything is accepted. stop keeps the NAT
+  ruleset         running nftables rules
+  last-start      output of the last start
+  logs [1m|1h|1d|1w] [text]
+                  firewall log lines, the last 500
+  read <file>, write <file> <md5 of the current content, or new> <new content in base64>
+                  file: a zone, dpi, conf, nat, mangle, route, interfaces, sysctl
+  export [file], import <file>
+                  back up and restore /etc/firewallo; with --json as base64, import base64:...
 USO
 }
 
@@ -80,10 +110,10 @@ echo "]}"
 # ---------- list ----------
 # I file sono script: qui si leggono e basta, senza eseguirli.
 # Una riga per ogni istruzione, numerata; quelle che non sono regole nft si mostrano come "other", per non nasconderle.
-list_zone () { # zona separatore
-local zone=$1 row stmt="" line=0 start=0 n=0 tcp="" udp="" rules="" sep="" quotes kind chain text
+scan_file () { # file: usa le variabili di chi la chiama
+local row stmt="" start=0 quotes kind chain text table
 local re_port='^(TCPPORT|UDPPORT)=["'\'']?([^"'\''#]*)'
-local re_rule='^("?\$\{?NFT\}?"?|(/usr/sbin/)?nft)[[:space:]]+["'\'']?((add|insert)[[:space:]]+rule[[:space:]]+(inet|ip6?)[[:space:]]+filter[[:space:]]+([^[:space:]]+)[[:space:]]+(.*))$'
+local re_rule='^("?\$\{?NFT\}?"?|(/usr/sbin/)?nft)[[:space:]]+["'\'']?((add|insert)[[:space:]]+rule[[:space:]]+(inet|ip6?)[[:space:]]+(filter|nat|mangle)[[:space:]]+([^[:space:]]+)[[:space:]]+(.*))$'
 while IFS= read -r row || [ "$row" != "" ] ; do
 	line=$((line+1))
 	if [ "$stmt" = "" ] ; then
@@ -97,8 +127,12 @@ while IFS= read -r row || [ "$row" != "" ] ; do
 	quotes=${stmt//\\\"/} ; quotes=${quotes//[!\"]/}
 	if (( ${#quotes} % 2 )) ; then stmt="$stmt " ; continue ; fi
 	add_stmt ; stmt=""
-done < "$DIRCONF/filter/$zone"
+done < "$1"
 [ "$stmt" = "" ] || add_stmt
+}
+list_zone () { # zona separatore
+local zone=$1 line=0 n=0 tcp="" udp="" rules="" sep=""
+scan_file "$DIRCONF/filter/$zone"
 
 if [ "$JSON" = yes ] ; then
 	printf '%s{"zone":"%s","tcp":%s,"udp":%s,"rules":[%s]}' "$2" "$zone" "$(json_words "$tcp")" "$(json_words "$udp")" "$rules"
@@ -115,7 +149,7 @@ local w sep="" ; set -f
 printf '[' ; for w in $1 ; do printf '%s%s' "$sep" "$(json_str "$w")" ; sep=, ; done ; printf ']'
 set +f
 }
-# Usa le variabili di list_zone
+# Usa le variabili di scan_file e di chi la chiama
 add_stmt () {
 stmt=${stmt%"${stmt##*[![:space:]]}"}
 if [[ "$stmt" =~ $re_port ]] ; then
@@ -125,10 +159,11 @@ if [[ "$stmt" =~ $re_port ]] ; then
 fi
 n=$((n+1)) ; kind=other ; chain="" ; text=$stmt ; LAST_N=$n
 if [[ "$stmt" =~ $re_rule ]] ; then
-	kind=rule ; chain=${BASH_REMATCH[6]} ; text=${BASH_REMATCH[7]}
-	text=${text%[\"\']} ; text=${text//\\\"/\"}
+	kind=rule ; chain=${BASH_REMATCH[7]} ; text=${BASH_REMATCH[8]}
+	#Come fa la shell: \\" resta una virgoletta, le altre spariscono
+	text=${text//\\\"/$'\001'} ; text=${text//\"/} ; text=${text%\'} ; text=${text//$'\001'/\"}
 fi
-[ "$n" != "$FIND" ] || { FOUND_START=$start ; FOUND_END=$line ; FOUND_KIND=$kind ; FOUND_TEXT=$text ; }
+[ "$n" != "$FIND" ] || { FOUND_START=$start ; FOUND_END=$line ; FOUND_KIND=$kind ; FOUND_CHAIN=$chain ; FOUND_TEXT=$text ; }
 if [ "$JSON" = yes ] ; then
 	rules="$rules$sep{\"n\":$n,\"line\":$start,\"type\":\"$kind\",\"chain\":$(json_str "$chain"),\"text\":$(json_str "$text")}" ; sep=,
 else
@@ -165,10 +200,10 @@ FILE="$DIRCONF/filter/$1"
 [ -w "$FILE" ] || fail 1 "cannot write $FILE"
 FILE=$(readlink -f "$FILE")
 }
-# Sostituisce FILE con lo standard input, in un colpo solo e con gli stessi permessi. Il contenuto deve essere bash valido
-replace_file () { # zona
+# Sostituisce FILE con lo standard input (nella pipe che lo riempie non si usa fail: resterebbe un file a metà), in un colpo solo e con gli stessi permessi. Il contenuto deve essere bash valido
+replace_file () { # nome della copia
 local new="$FILE.firewallo-ctl"
-cp -p "$FILE" "$new" && cat > "$new" && bash -n "$new" 2>/dev/null || { rm -f "$new" ; return 1 ; }
+cp -p "$FILE" "$new" && cat > "$new" && { [ "$2" = text ] || bash -n "$new" 2>/dev/null ; } || { rm -f "$new" ; return 1 ; }
 mkdir -p -m 700 "$BACKUP" && cp -p "$FILE" "$BACKUP/$1" && mv "$new" "$FILE" && return 0
 rm -f "$new" ; return 1
 }
@@ -180,6 +215,10 @@ else
 fi
 }
 
+rule_put_done () { # zona numero testo
+if [ "$EDIT_N" = "" ] ; then rule_done "${CTL_ADDED:-Aggiunta regola}" "$@" ; else rule_done "${CTL_EDITED:-Cambiata regola}" "$1" "$EDIT_N" "$3" ; fi
+}
+comment_ok () { [[ "$1" =~ ^[a-zA-Z0-9\ _.,:/-]{1,60}$ ]] || fail 2 "comment: up to 60 letters, numbers, spaces and _ . , : / -" ; }
 port_ok () { # porta, da-a, da:a oppure any -> PORT come la vuole nft
 local a b
 [ "$1" = any ] && { PORT="1-65535" ; return 0 ; }
@@ -196,10 +235,20 @@ elif [[ "$1" =~ ^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*(/[0-9]{1,3})?$ ]] ; then FAM=ip6
 else return 1 ; fi
 }
 
+# La regola finisce tra virgolette in un file eseguito da root: niente che la shell o nft possano leggere come un altro comando
+rule_safe () {
+[ "$1" != "" ] && [ ${#1} -le 1000 ] || fail 2 "empty rule, or longer than 1000 characters"
+[[ "$1" != *[\$\`\\\;\#]* ]] && [[ "$1" != *[$'\001'-$'\037']* ]] || fail 2 "a rule cannot contain \$ \` \\ ; # : edit the file for that"
+}
+
 do_add () {
 local zone=$1 proto=$2 port sport="" src="" dst="" comment="" log="" action=accept rule err f1="" f2="" FILE PORT FAM
 [ $# -ge 3 ] || fail 2 "usage: firewallo-ctl add <zone> <tcp|udp> <port> [from <address>] [to <address>] ..."
 zone_file "$zone"
+if [ "$proto" = rule ] ; then
+	[ $# = 3 ] || fail 2 "usage: firewallo-ctl add <zone> rule <text>"
+	write_rule "$zone" "$3" ; return
+fi
 case "$proto" in tcp|udp) ;; *) fail 2 "protocol must be tcp or udp, not '$proto'" ;; esac
 port_ok "$3" || fail 2 "wrong port '$3'" ; port=$PORT
 shift 3
@@ -210,8 +259,7 @@ while [ $# -gt 0 ] ; do
 		to) addr_ok "$2" || fail 2 "wrong address '$2'" ; dst=" $FAM daddr $2" ; f2=$FAM ; shift ;;
 		sport) port_ok "$2" || fail 2 "wrong port '$2'" ; sport=" $proto sport $PORT" ; shift ;;
 		#Il commento finisce in un file eseguito da root: niente virgolette, $ e simili
-		comment) [[ "$2" =~ ^[a-zA-Z0-9\ _.,:/-]{1,60}$ ]] || fail 2 "comment: up to 60 letters, numbers, spaces and _ . , : / -"
-			comment=$2 ; shift ;;
+		comment) comment_ok "$2" ; comment=$2 ; shift ;;
 		log) log=yes ;;
 		accept|drop|reject|ACCEPT|DROP|REJECT) action=${1,,} ;;
 		*) fail 2 "unknown word '$1'" ;;
@@ -222,28 +270,386 @@ done
 rule="$src$dst$sport $proto dport $port"
 [ "$log" = "" ] || rule="$rule log prefix \"$zone : ${comment:+$comment }\""
 rule="$rule counter $action${comment:+ comment \"$comment\"}" ; rule=${rule# }
+write_rule "$zone" "$rule"
+}
+# In fondo al file, oppure al posto della regola EDIT_N, che per nft conta: vince la prima che corrisponde
+put_rule () { # zona(o nat) tabella catena regola, da FILE
+local zone=$1 chain=$3 verb=add text="${4//\"/\\\"}" FIND=$EDIT_N FOUND_START="" FOUND_END FOUND_KIND FOUND_CHAIN FOUND_TEXT line=0 n=0 tcp udp rules sep
+if [ "$EDIT_N" = "" ] ; then
+	{ cat "$FILE" ; [ "$(tail -c 1 "$FILE" | wc -l)" = 1 ] || echo ; echo "\$NFT \"$verb rule $2 $chain $text\"" ; } | replace_file "$zone" ||
+		fail 1 "cannot change $FILE"
+	return
+fi
+find_rule "$zone" "$EDIT_N"
+if [ "$zone" = nat ] ; then
+	[ "$chain" = "$FOUND_CHAIN" ] || fail 1 "rule $EDIT_N is in $FOUND_CHAIN: delete it and add a new one"
+else
+	chain=$FOUND_CHAIN
+fi
+! sed -n "${FOUND_START}p" "$FILE" | grep -qE '["'\''[:space:]]insert[[:space:]]+rule' || verb=insert
+{ head -n $((FOUND_START-1)) "$FILE" ; echo "\$NFT \"$verb rule $2 $chain $text\"" ; tail -n +$((FOUND_END+1)) "$FILE" ; } | replace_file "$zone" ||
+	fail 1 "cannot change $FILE"
+}
+find_rule () { # zona(o nat) numero, da FILE, con FIND e FOUND_* di chi la chiama
+scan_file "$FILE"
+[ "$FOUND_START" != "" ] || fail 1 "there is no rule $2 in $1"
+[ "$FOUND_KIND" = rule ] || fail 1 "line $FOUND_START of $FILE is not a simple rule, edit the file by hand: $FOUND_TEXT"
+}
+do_move () {
+local FILE
+[ $# = 3 ] || fail 2 "usage: firewallo-ctl move <zone> <number> <new number>"
+zone_file "$1" ; move_rule "$@"
+}
+# Sposta la regola al numero nuovo. Scavalca solo altre regole: un if, un ciclo o una variabile in mezzo cambierebbero il senso
+move_rule () { # zona(o nat) numero numero-nuovo, da FILE
+local zone=$1 from=$2 to=$3 FIND FOUND_START FOUND_END FOUND_KIND FOUND_CHAIN FOUND_TEXT line n tcp udp rules sep i step=1 start end text chain to_start to_end all
+[[ "$from" =~ ^[1-9][0-9]{0,4}$ ]] && [[ "$to" =~ ^[1-9][0-9]{0,4}$ ]] || fail 2 "wrong rule number"
+[ "$from" != "$to" ] || fail 2 "the rule is already number $to"
+[ "$from" -lt "$to" ] || step=-1
+lock
+for (( i=from ; i!=to+step ; i+=step )) ; do
+	FIND=$i ; FOUND_START="" ; line=0 ; n=0 ; rules="" ; sep=""
+	find_rule "$zone" "$i"
+	! sed -n "${FOUND_START}p" "$FILE" | grep -qE '["'\''[:space:]]insert[[:space:]]+rule' || fail 1 "rule $i of $zone uses insert, edit the file by hand"
+	[ "$FOUND_START" = 1 ] || ! sed -n "$((FOUND_START-1))p" "$FILE" | grep -q '^#COMMENT:' || FOUND_START=$((FOUND_START-1))
+	if [ "$i" = "$from" ] ; then start=$FOUND_START ; end=$FOUND_END ; text=$FOUND_TEXT ; chain=$FOUND_CHAIN ; fi
+	to_start=$FOUND_START ; to_end=$FOUND_END
+done
+[ "$chain" = "$FOUND_CHAIN" ] || fail 1 "rule $to is in $FOUND_CHAIN, not in $chain: the order between them does not matter"
+all=$(cat "$FILE") #senza righe vuote in fondo, ma con l'ultima riga completa
+{
+	if [ $step = 1 ] ; then
+		sed "${start},\$d" <<< "$all" ; sed -n "$((end+1)),${to_end}p" <<< "$all" ; sed -n "${start},${end}p" <<< "$all" ; sed "1,${to_end}d" <<< "$all"
+	else
+		sed "${to_start},\$d" <<< "$all" ; sed -n "${start},${end}p" <<< "$all" ; sed -n "${to_start},$((start-1))p" <<< "$all" ; sed "1,${end}d" <<< "$all"
+	fi
+} | replace_file "$zone" || fail 1 "cannot change $FILE"
+rule_done "${CTL_MOVED:-Spostata regola}" "$zone" "$to" "$text"
+}
+do_edit () {
+[ $# -ge 4 ] || fail 2 "usage: firewallo-ctl edit <zone> <number> <tcp|udp> <port> ... or rule <text>"
+[[ "$2" =~ ^[1-9][0-9]*$ ]] || fail 2 "wrong rule number '$2'"
+EDIT_N=$2
+do_add "$1" "${@:3}"
+}
+write_rule () { # zona regola
+local zone=$1 rule=$2 err
+rule_safe "$rule"
 #La prova si fa in una tabella a parte: funziona anche a firewall fermo e non carica niente
 err=$(printf 'add table inet firewallo_check\nadd chain inet firewallo_check c\nadd rule inet firewallo_check c %s\n' "$rule" | $NFT -c -f - 2>&1) ||
 	fail 1 "nft refuses the rule: $(grep -o 'Error: .*' <<< "$err" | head -1)"
 lock
-{ cat "$FILE" ; [ "$(tail -c 1 "$FILE" | wc -l)" = 1 ] || echo ; echo "\$NFT \"add rule inet filter $zone ${rule//\"/\\\"}\"" ; } | replace_file "$zone" ||
-	fail 1 "cannot change $FILE"
+put_rule "$zone" "inet filter" "$zone" "$rule"
 LAST_N=0 ; list_zone "$zone" > /dev/null
-rule_done "${CTL_ADDED:-Aggiunta regola}" "$zone" "$LAST_N" "$rule"
+rule_put_done "$zone" "$LAST_N" "$rule"
 }
 
 do_del () {
-local zone=$1 FILE FIND=$2 FOUND_START="" FOUND_END FOUND_KIND FOUND_TEXT
+local zone=$1 FILE
 [ $# = 2 ] || fail 2 "usage: firewallo-ctl del <zone> <number>"
 [[ "$2" =~ ^[1-9][0-9]*$ ]] || fail 2 "wrong rule number '$2'"
 zone_file "$zone" ; lock
-list_zone "$zone" > /dev/null
-[ "$FOUND_START" != "" ] || fail 1 "there is no rule $2 in $zone"
-[ "$FOUND_KIND" = rule ] || fail 1 "line $FOUND_START of $FILE is not a simple rule, edit the file by hand: $FOUND_TEXT"
+del_rule "$zone" "$2"
+}
+del_rule () { # zona(o nat) numero, da FILE
+local zone=$1 FIND=$2 FOUND_START="" FOUND_END FOUND_KIND FOUND_CHAIN FOUND_TEXT line=0 n=0 tcp udp rules sep
+find_rule "$zone" "$2"
 #La riga "#COMMENT:" subito sopra la scriveva il vecchio Add Rule
 [ "$FOUND_START" = 1 ] || ! sed -n "$((FOUND_START-1))p" "$FILE" | grep -q '^#COMMENT:' || FOUND_START=$((FOUND_START-1))
 sed "${FOUND_START},${FOUND_END}d" "$FILE" | replace_file "$zone" || fail 1 "cannot change $FILE, edit it by hand"
 rule_done "${CTL_DELETED:-Tolta regola}" "$zone" "$2" "$FOUND_TEXT"
+}
+
+# ---------- conf ----------
+CONF_KEYS="LANIF WANIF DMZIF VPNIF LANRANGE DMZRANGE DNS1 DNS2 DNS3 DNS4 IPV6 DEBUG LANG"
+do_conf () {
+local k v w FAM sep="" name state addrs FILE="$DIRCONF/firewallo.conf"
+if [ $# = 0 ] ; then
+	if [ "$JSON" = yes ] ; then printf '{"ok":true,"conf":{' ; fi
+	for k in $CONF_KEYS ; do
+		eval "v=\"\${$k[*]}\""
+		if [ "$JSON" = yes ] ; then printf '%s"%s":%s' "$sep" "$k" "$(json_str "$v")" ; sep=, ; else echo "$k=$v" ; fi
+	done
+	[ "$JSON" = yes ] || return 0
+	#Le interfacce che ci sono davvero, per sceglierle
+	printf '},"interfaces":[' ; sep=""
+	while read -r name state addrs ; do
+		[ "$name" != "" ] || continue
+		printf '%s{"name":%s,"state":%s,"addresses":%s}' "$sep" "$(json_str "${name%%@*}")" "$(json_str "$state")" "$(json_words "$addrs")" ; sep=,
+	done < <(ip -br addr 2>/dev/null)
+	echo ']}' ; return 0
+fi
+[ $# = 3 ] && [ "$1" = set ] || fail 2 "usage: firewallo-ctl conf set <name> <value>"
+k=$2 ; v=$3
+case " $CONF_KEYS " in *" $k "*) ;; *) fail 2 "unknown name '$k', valid names: $CONF_KEYS" ;; esac
+set -f
+case "$k" in
+	*IF) for w in $v ; do [[ "$w" =~ ^[a-zA-Z0-9._-]{1,15}$ ]] || fail 2 "wrong interface '$w'" ; done ;;
+	*RANGE) for w in $v ; do addr_ok "$w" && [ $FAM = ip ] && [[ "$w" == */* ]] || fail 2 "wrong network '$w' (example: 10.0.0.0/24)" ; done ;;
+	DNS*) [ "$v" = "" ] || { addr_ok "$v" && [[ "$v" != */* ]] ; } || fail 2 "wrong address '$v'" ;;
+	LANG) [ "$v" = it ] || [ "$v" = en ] || fail 2 "LANG must be it or en" ;;
+	*) [ "$v" = yes ] || [ "$v" = no ] || fail 2 "$k must be yes or no" ;;
+esac
+set -- $v ; v="$*" ; set +f
+lock
+if ! grep -qE "^$k=\"[^\"]*\"" "$FILE" && grep -qE "^[[:space:]]*$k=" "$FILE" ; then
+	fail 1 "$k is written in a way I do not know in $FILE, edit the file"
+fi
+if grep -qE "^$k=" "$FILE" ; then
+	sed -E "s|^$k=\"[^\"]*\"|$k=\"$v\"|" "$FILE"
+else
+	cat "$FILE" ; [ "$(tail -c 1 "$FILE" | wc -l)" = 1 ] || echo ; echo "$k=\"$v\""
+fi | replace_file firewallo.conf || fail 1 "cannot change $k in $FILE"
+done_ok "$k=\"$v\""
+}
+
+# ---------- port ----------
+do_port () {
+local zone=$2 key p list="" found=no FILE PORT
+[ $# = 4 ] && [[ "$1" =~ ^(add|del)$ ]] && [[ "$3" =~ ^(tcp|udp)$ ]] || fail 2 "usage: firewallo-ctl port <add|del> <zone> <tcp|udp> <port>"
+zone_file "$zone" ; key="${3^^}PORT"
+[ "$4" != any ] && port_ok "$4" || fail 2 "wrong port '$4'"
+lock
+[ "$(grep -cE "^$key=" "$FILE")" = 1 ] && grep -qE "^$key=\"[^\"]*\"" "$FILE" || fail 1 "$key is missing or written in a way I do not know in $FILE, edit the file"
+for p in $(sed -nE "s/^$key=\"([^\"]*)\".*/\1/p" "$FILE") ; do
+	if [ "$p" = "$PORT" ] ; then found=yes ; [ "$1" = add ] || continue ; fi
+	list="$list $p"
+done
+[ "$1$found" != addyes ] || fail 1 "port $PORT is already open"
+[ "$1$found" != delno ] || fail 1 "port $PORT is not in $key"
+[ "$1" = del ] || list="$list $PORT"
+sed -E "s|^$key=\"[^\"]*\"|$key=\"${list# }\"|" "$FILE" | replace_file "$zone" || fail 1 "cannot change $FILE"
+done_ok "$zone $key=\"${list# }\""
+}
+
+# ---------- nat ----------
+nat_write () { # catena regola
+local type=dstnat hook=prerouting err zone="" n=0 line=0 tcp udp rules sep LAST_N=0
+[ "$1" = PREROUTING ] || { type=srcnat ; hook=postrouting ; }
+rule_safe "$2"
+err=$(printf 'add table ip firewallo_check\nadd chain ip firewallo_check c { type nat hook %s priority %s; }\nadd rule ip firewallo_check c %s\n' $hook $type "$2" | $NFT -c -f - 2>&1) ||
+	fail 1 "nft refuses the rule: $(grep -o 'Error: .*' <<< "$err" | head -1)"
+lock
+put_rule nat "ip nat" "$1" "$2"
+scan_file "$FILE"
+rule_put_done nat "$LAST_N" "$2"
+}
+do_nat () {
+local FILE="$DIRCONF/nat/firewallo.nat" what=$1 zone="" line=0 n=0 tcp udp rules="" sep="" oif src proto dport to toport from="" comment="" log="" FAM PORT rule
+[ -r "$FILE" ] || fail 1 "cannot read $FILE"
+if [ $# = 0 ] ; then
+	scan_file "$FILE"
+	if [ "$JSON" = yes ] ; then printf '{"ok":true,"rules":[%s]}\n' "$rules" ; else printf '%s' "$rules" ; fi
+	return 0
+fi
+shift
+if [ "$what" = edit ] ; then
+	[ $# -ge 2 ] && [[ "$1" =~ ^[1-9][0-9]*$ ]] && [[ "$2" =~ ^(dnat|snat|masquerade)$ ]] || fail 2 "usage: firewallo-ctl nat edit <number> <dnat|masquerade|snat ...>"
+	EDIT_N=$1 ; what=$2 ; shift 2
+fi
+case "$what" in
+	move) [ $# = 2 ] || fail 2 "usage: firewallo-ctl nat move <number> <new number>"
+		move_rule nat "$@" ; return ;;
+	del) [ $# = 1 ] && [[ "$1" =~ ^[1-9][0-9]*$ ]] || fail 2 "usage: firewallo-ctl nat del <number>"
+		lock ; del_rule nat "$1" ; return ;;
+	dnat) [ $# -ge 4 ] || fail 2 "usage: firewallo-ctl nat dnat <interface> <tcp|udp> <port> <address> [toport <port>] ..."
+		oif=$1 ; proto=$2 ; port_ok "$3" || fail 2 "wrong port '$3'" ; dport=$PORT
+		[[ "$proto" =~ ^(tcp|udp)$ ]] || fail 2 "protocol must be tcp or udp, not '$proto'"
+		addr_ok "$4" && [ $FAM = ip ] && [[ "$4" != */* ]] || fail 2 "wrong address '$4'" ; to=$4 ; shift 4 ;;
+	masquerade|snat)
+		if [ "$what" = snat ] ; then
+			addr_ok "$1" && [ $FAM = ip ] && [[ "$1" != */* ]] || fail 2 "wrong address '$1'" ; to=$1 ; shift
+		fi
+		[ $# -ge 2 ] || fail 2 "usage: firewallo-ctl nat $what <interface> <source> [<tcp|udp> <port>] ..."
+		oif=$1 ; addr_ok "$2" && [ $FAM = ip ] || fail 2 "wrong address '$2'" ; src=$2 ; shift 2
+		if [[ "$1" =~ ^(tcp|udp)$ ]] ; then proto=$1 ; port_ok "$2" || fail 2 "wrong port '$2'" ; dport=$PORT ; shift 2 ; fi ;;
+	*) fail 2 "unknown command 'nat $what'" ;;
+esac
+[[ "$oif" =~ ^[a-zA-Z0-9._-]{1,15}$ ]] || fail 2 "wrong interface '$oif'"
+while [ $# -gt 0 ] ; do
+	case "$1" in
+		from|toport|comment) [ $# -ge 2 ] || fail 2 "missing value after '$1'" ;;&
+		from) [ "$what" = dnat ] && addr_ok "$2" && [ $FAM = ip ] || fail 2 "wrong address '$2'" ; from="ip saddr $2 " ; shift ;;
+		toport) [ "$what" = dnat ] && [ "$2" != any ] && port_ok "$2" || fail 2 "wrong port '$2'" ; toport=":$PORT" ; shift ;;
+		comment) comment_ok "$2" ; comment=$2 ; shift ;;
+		log) log=yes ;;
+		*) fail 2 "unknown word '$1'" ;;
+	esac
+	shift
+done
+[ "$log" = "" ] || log="log prefix \"${what^^} : ${comment:+$comment }\" "
+comment=${comment:+ comment \"$comment\"}
+if [ "$what" = dnat ] ; then
+	nat_write PREROUTING "iifname \"$oif\" $from$proto dport $dport ${log}counter dnat to $to$toport$comment"
+else
+	[ "$what" = masquerade ] && rule=masquerade || rule="snat to $to"
+	nat_write POSTROUTING "oifname \"$oif\" ip saddr $src ${proto:+$proto dport $dport }${log}counter $rule$comment"
+fi
+}
+
+# ---------- dpi ----------
+do_dpi () {
+local what=$1 name=$2 src dst proto=both sport=any dport=any quic=quic s sep="" FAM PORT FILE="$DPI_FILE"
+if [ $# = 0 ] ; then
+	if [ "$JSON" != yes ] ; then
+		color_text "blue" "${DPI_BLOCKED_NOW:-Bloccati ora:}" ; suricata_blocked
+		list_zone dpi ; dpi_status ; return 0
+	fi
+	printf '{"ok":true,"installed":%s,"active":%s,"blocked":' "$(json_bool command -v suricata | tail -1)" "$(json_bool systemctl is-active --quiet $DPI_SERVICE)"
+	json_lines < <(suricata_blocked) ; printf ',"services":' ; json_lines < <(dpi_service_names)
+	printf ',"names":' ; json_lines < <(dpi_rule_list)
+	printf ',"traffic":' ; list_zone dpi "" ; echo '}' ; return 0
+fi
+case "$what" in
+	add) [ $# -ge 4 ] || fail 2 "usage: firewallo-ctl dpi add <name> <from> <to> [tcp|udp] [port <port>] [sport <port>] [noquic]"
+		[[ "$name" =~ ^[a-zA-Z0-9_]{1,40}$ ]] || fail 2 "name: letters, numbers and _"
+		addr_ok "$3" && [ $FAM = ip ] || fail 2 "wrong address '$3'" ; src=$3
+		addr_ok "$4" && [ $FAM = ip ] || fail 2 "wrong address '$4'" ; dst=$4
+		shift 4
+		while [ $# -gt 0 ] ; do
+			case "$1" in
+				tcp|udp) proto=$1 ;;
+				noquic) quic="" ;;
+				port) port_ok "$2" || fail 2 "wrong port '$2'" ; [ "$2" = any ] || dport=$PORT ; shift ;;
+				sport) port_ok "$2" || fail 2 "wrong port '$2'" ; [ "$2" = any ] || sport=$PORT ; shift ;;
+				*) fail 2 "unknown word '$1'" ;;
+			esac
+			shift
+		done
+		lock
+		dpi_rule_list | grep -qxF "$name" && fail 1 "there is already a rule named $name"
+		{ cat "$FILE" ; [ "$(tail -c 1 "$FILE" | wc -l)" = 1 ] || echo ; echo ; dpi_rule "$src" "$dst" "$proto" "$sport" "$dport" "$name" "$quic" ; } |
+			replace_file dpi || fail 1 "cannot change $FILE"
+		#Suricata serve solo dove si usa il DPI
+		command -v suricata > /dev/null && ! systemctl is-active --quiet $DPI_SERVICE && systemctl enable --now $DPI_SERVICE > /dev/null 2>&1 9>&-
+		done_ok "dpi: $name. ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}" ;;
+	del) [ $# = 2 ] || fail 2 "usage: firewallo-ctl dpi del <name>"
+		lock ; dpi_rule_remove "$name" || fail 1 "there is no rule named '$name'"
+		done_ok "dpi: $name. ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}" ;;
+	block|unblock) [ $# = 2 ] || fail 2 "usage: firewallo-ctl dpi $what <service>"
+		if [ "$what" = block ] ; then s=$(dpi_service_names) ; else s=$(suricata_blocked) ; fi
+		grep -qxF "$name" <<< "$s" || fail 1 "unknown service '$name'"
+		command -v suricata > /dev/null || fail 1 "suricata is not installed: apt install suricata"
+		lock ; touch "$DPI_RULES" && cp -p "$DPI_RULES" "$DPI_RULES.bck" || fail 1 "cannot write $DPI_RULES"
+		suricata_$what "$name"
+		s=$(suricata_apply 2>&1 9>&-) || fail 1 "$(plain <<< "$s")"
+		done_ok "$(suricata_blocked | tr '\n' ' ' | sed "s/^/${DPI_BLOCKED_NOW:-Bloccati ora:} /")" ;;
+	*) fail 2 "unknown command 'dpi $what'" ;;
+esac
+}
+json_lines () { # una riga per elemento -> elenco JSON
+local r sep="" ; printf '['
+while IFS= read -r r ; do [ "$r" = "" ] || { printf '%s%s' "$sep" "$(json_str "$r")" ; sep=, ; } ; done
+printf ']'
+}
+
+# ---------- stop, reset, ruleset, last-start, logs ----------
+open_firewall () {
+local out
+out=$(check_process_firewallo) || fail 1 "$(plain <<< "$out")"
+lock
+/usr/libexec/firewallo/firewallo.nft "$1" > /dev/null 2>&1 9>&- || fail 1 "$1 failed, see last-start"
+timer_stop ; rm -f "$DEADLINE"
+fw_running && fail 1 "the firewall is still running"
+done_ok "${CTL_STOPPED:-Firewall fermo: tutto aperto.}"
+}
+do_stop () { open_firewall stop ; }
+do_reset () { open_firewall reset ; }
+show_text () { # dallo standard input
+if [ "$JSON" = yes ] ; then printf '{"ok":true,"text":%s}\n' "$(json_str "$(sed -E 's/\x1b\[[0-9;]*m//g')")" ; else cat ; fi
+}
+do_ruleset () { $NFT list ruleset | show_text ; }
+do_last-start () { cat "$LOGF" 2>/dev/null | show_text ; }
+do_logs () {
+local since
+case "${1:-1h}" in
+	1m) since="1 minute ago" ;; 1h) since="1 hour ago" ;; 1d) since="1 day ago" ;; 1w) since="1 week ago" ;;
+	*) fail 2 "logs [1m|1h|1d|1w] [text]" ;;
+esac
+#Solo le righe del firewall: hanno sempre IN= e OUT=
+journalctl -k -q --no-pager -o short-iso --since "$since" 2>/dev/null | grep -E ' IN=.* OUT=' | grep -F -- "${2:-IN=}" | tail -n 500 | show_text
+}
+
+# ---------- read, write ----------
+# File modificabili a mano, come dal menù. Sono script eseguiti da root: chi può scriverli comanda la macchina.
+# Con FIREWALLO_CTL_EDIT=no nella riga di authorized_keys write e import si rifiutano
+named_file () { # nome -> FILE, KIND
+KIND=bash
+case "$1" in
+	conf) FILE="$DIRCONF/firewallo.conf" ;;
+	nat|mangle|route) FILE="$DIRCONF/$1/firewallo.$1" ;;
+	dpi) FILE="$DIRCONF/filter/dpi" ;;
+	interfaces) FILE="${FIREWALLO_ETC:-/etc}/network/interfaces" ; KIND=text ;;
+	sysctl) FILE="${FIREWALLO_ETC:-/etc}/sysctl.d/firewallo.conf" ; KIND=text ;;
+	*) [[ "$1" =~ ^(lan|wan|dmz|vpns|fw)2(lan|wan|dmz|vpns|fw)$ ]] || fail 2 "unknown file '$1'"
+		FILE="$DIRCONF/filter/$1" ;;
+esac
+[ ! -e "$FILE" ] || FILE=$(readlink -f "$FILE")
+}
+edit_allowed () { [ "$FIREWALLO_CTL_EDIT" != no ] || fail 1 "this key cannot change files" ; }
+do_read () {
+local FILE KIND sum=new
+[ $# = 1 ] || fail 2 "usage: firewallo-ctl read <file>"
+named_file "$1"
+[ ! -e "$FILE" ] || sum=$(md5sum < "$FILE" | cut -d ' ' -f 1)
+if [ "$JSON" = yes ] ; then
+	printf '{"ok":true,"path":%s,"md5":"%s","content":"%s"}\n' "$(json_str "$FILE")" "$sum" "$([ ! -e "$FILE" ] || base64 -w 0 "$FILE")"
+else
+	[ ! -e "$FILE" ] || cat "$FILE"
+fi
+}
+do_write () {
+local FILE KIND tmp sum=new err
+[ $# = 3 ] || fail 2 "usage: firewallo-ctl write <file> <md5|new> <base64>"
+edit_allowed ; named_file "$1" ; lock
+[ ! -e "$FILE" ] || sum=$(md5sum < "$FILE" | cut -d ' ' -f 1)
+[ "$2" = "$sum" ] || fail 1 "the file was changed in the meantime, nothing was written"
+tmp=$(mktemp) || fail 1 "cannot write a temporary file"
+trap 'rm -f "$tmp"' EXIT
+base64 -d <<< "$3" > "$tmp" 2>/dev/null || fail 2 "wrong base64"
+if [ $KIND = bash ] ; then
+	err=$(bash -n "$tmp" 2>&1) || fail 1 "wrong syntax: $(sed "s|^$tmp: ||" <<< "$err" | head -1)"
+	[ "$1" != conf ] || grep -qE '^NFT=.*nft' "$tmp" || fail 1 "NFT=/usr/sbin/nft is missing"
+elif [ "$1" = interfaces ] && command -v ifquery > /dev/null ; then
+	err=$(ifquery --list -a -i "$tmp" 2>&1 >/dev/null) || fail 1 "wrong syntax: $(sed "s|$tmp:||" <<< "$err" | head -1)"
+fi
+[ -e "$FILE" ] || install -m 644 /dev/null "$FILE" || fail 1 "cannot create $FILE"
+replace_file "$1" $KIND < "$tmp" || fail 1 "cannot change $FILE"
+done_ok "$FILE"
+}
+
+# ---------- export, import ----------
+do_export () {
+local root=${DIRCONF%/*/*}
+if [ "$1" != "" ] ; then
+	( umask 077 ; tar -C "$root/" -czf "$1" etc/firewallo ) && done_ok "$1" || fail 1 "cannot write $1"
+elif [ "$JSON" = yes ] ; then
+	printf '{"ok":true,"data":"%s"}\n' "$(tar -C "$root/" -cz etc/firewallo | base64 -w 0)"
+else
+	fail 2 "usage: firewallo-ctl export <file>"
+fi
+}
+do_import () {
+local root=${DIRCONF%/*/*} tmp new prev bad f
+[ $# = 1 ] || fail 2 "usage: firewallo-ctl import <file>"
+edit_allowed ; lock
+tmp=$(mktemp -d) || fail 1 "cannot write a temporary file"
+trap 'rm -rf "$tmp"' EXIT
+case "$1" in base64:*) base64 -d <<< "${1#base64:}" > "$tmp/in" 2>/dev/null ;; *) cat -- "$1" > "$tmp/in" ;; esac || fail 1 "cannot read the backup"
+tar -tzf "$tmp/in" > "$tmp/names" 2>/dev/null || fail 1 "this is not a firewallo backup"
+#Solo file e directory sotto etc/firewallo: niente link e niente percorsi che escono
+bad=$( { grep -vE '^etc/firewallo(/[a-zA-Z0-9][a-zA-Z0-9._-]*|/\.tmp)*/?$' "$tmp/names" ; tar -tvzf "$tmp/in" | grep -v '^[-d]' ; } | head -1)
+[ "$bad" = "" ] || fail 1 "unexpected file in the backup: $bad"
+new="$tmp/new/etc"
+mkdir "$tmp/new" && tar -C "$tmp/new" --no-same-owner -xzf "$tmp/in" || fail 1 "cannot unpack the backup"
+grep -qE '^NFT=.*nft' "$new"/firewallo/firewallo.conf 2>/dev/null || fail 1 "the backup has no firewallo.conf for nftables"
+for f in "$new"/firewallo/firewallo.conf "$new"/firewallo/{filter/*2*,filter/dpi,nat/*,mangle/*,route/*} ; do
+	[ ! -f "$f" ] || bash -n "$f" 2>/dev/null || fail 1 "wrong syntax in ${f#"$new"/}"
+done
+prev="$BACKUP/before-import-$(date +%Y%m%d-%H%M%S).tar.gz"
+( umask 077 ; mkdir -p "$BACKUP" ; tar -C "$root/" -czf "$prev" etc/firewallo ) || fail 1 "cannot back up the current configuration, nothing was changed"
+cp -r "$new"/firewallo/. "$DIRCONF/" || fail 1 "cannot write in $DIRCONF, the previous files are in $prev"
+done_ok "${CTL_IMPORTED:-Configurazione ripristinata, quella di prima è in} $prev"
 }
 
 # ---------- apply, confirm, rollback, save ----------
@@ -330,7 +736,7 @@ done_ok "$(plain <<< "$out")"
 }
 
 # ---------- comando ----------
-JSON=no ; ARGS=()
+JSON=no ; EDIT_N="" ; ARGS=()
 for a in "$@" ; do
 	case "$a" in
 		--json) JSON=yes ;;
@@ -341,9 +747,9 @@ for a in "$@" ; do
 done
 CMD=${ARGS[0]}
 case "$CMD:${#ARGS[@]}" in
-	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|add:*|del:*) ;;
+	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|logs:[123]|read:*|write:*|export:[12]|import:*) ;;
 	:*) usage >&2 ; exit 2 ;;
-	status:*|list:*|apply:*|confirm:*|rollback:*|save:*) fail 2 "too many arguments for $CMD" ;;
+	status:*|list:*|apply:*|confirm:*|rollback:*|save:*|stop:*|reset:*|ruleset:*|last-start:*|logs:*|export:*) fail 2 "too many arguments for $CMD" ;;
 	*) fail 2 "unknown command '$CMD'" ;;
 esac
 [ "$(id -u)" = 0 ] || fail 1 "must be run as root"

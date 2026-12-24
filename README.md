@@ -105,13 +105,19 @@ Execute **Firewallo** from a root shell and select an option from the configurat
 
 ## ⌨️ Commands for scripts
 
-`firewallo-ctl` does the main operations without the menu; with `--json` the answer is JSON.
+`firewallo-ctl` does everything the menu does, without questions; with `--json` the answer is JSON.
 
 ```bash
 firewallo-ctl status
 firewallo-ctl list lan2wan
 firewallo-ctl add lan2wan tcp 8090 from 10.0.0.0/24 comment "web app"
+firewallo-ctl edit lan2wan 3 tcp 8091 comment "new port"     # keeps its place
+firewallo-ctl move lan2wan 3 1                              # the first rule that matches wins
 firewallo-ctl del lan2wan 3
+firewallo-ctl add lan2wan rule "meta l4proto icmp accept"      # any nftables rule
+firewallo-ctl port add lan2fw tcp 8443
+firewallo-ctl nat dnat ppp0 tcp 443 10.40.40.10 comment "web"
+firewallo-ctl conf set LANRANGE "10.0.0.0/24 10.1.0.0/24"
 firewallo-ctl apply      # load the rules: without a confirm within 60 seconds the previous ones come back
 firewallo-ctl confirm
 firewallo-ctl save       # load them at boot too

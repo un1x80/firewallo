@@ -4,86 +4,127 @@ firewallo-ctl \- control firewallo from scripts
 .SH SYNOPSIS
 .B firewallo-ctl
 .RB [ \-\-json ]
-.B status
-.br
-.B firewallo-ctl
-.RB [ \-\-json ]
-.B list
-.RI [ zone ]
-.br
-.B firewallo-ctl
-.RB [ \-\-json ]
-.B add
-.I zone
-.BR tcp | udp
-.I port
-.RB [ from
-.IR address ]
-.RB [ to
-.IR address ]
-.RB [ sport
-.IR port ]
-.RB [ comment
-.IR text ]
-.RB [ log ]
-.RB [ accept | drop | reject ]
-.br
-.B firewallo-ctl
-.RB [ \-\-json ]
-.B del
-.I zone number
-.br
-.B firewallo-ctl
-.RB [ \-\-json ]
-.B apply
-.RI [ seconds ]
-.br
-.B firewallo-ctl
-.RB [ \-\-json ]
-.BR confirm | rollback | save
+.I command
+.RI [ arguments ]
 .SH DESCRIPTION
 Runs one command and exits, without the menu and without questions. It must be run as root.
+It does everything the
+.BR firewallo (8)
+menu does.
+.PP
+Commands that write rules change only the files in
+.IR /etc/firewallo ;
+the running rules change with
+.BR apply .
+The previous version of each file is kept in
+.IR /var/lib/firewallo/backup .
+.SS Status
 .TP
 .B status
 tells if the firewall is running, if the running rules are saved for the next boot, and the problems found in the
 configuration
 .TP
-.BI list " zone"
-shows the open ports and the numbered rules written in
-.IR /etc/firewallo/filter ,
-for example
-.BR "firewallo-ctl list lan2wan" .
-Without a zone it shows all of them. The files are read, not executed. They may differ from the running rules
-until the next start
+.B ruleset
+running nftables rules
 .TP
-.B add
-check a rule with nft and write it at the end of the file of its zone.
+.B last\-start
+output of the last start
+.TP
+.BR logs " [" 1m | 1h | 1d | 1w "] [" \fItext\fR ]
+log lines of the firewall, the last 500 that contain the text. Default: the last hour
+.SS Rules
+.TP
+.BR list " [" \fIzone\fR ]
+open ports and numbered rules, for example
+.BR "firewallo-ctl list lan2wan" .
+The files are read, not executed
+.TP
+.BR port " " add | del " \fIzone\fR " tcp | udp " \fIport\fR"
+open or close a port for everybody, in TCPPORT or UDPPORT
+.TP
+.BR add " \fIzone\fR " tcp | udp " \fIport\fR [" from " \fIaddress\fR] [" to " \fIaddress\fR] [" sport " \fIport\fR] [" comment " \fItext\fR] [" log "] [" accept | drop | reject ]
+write a rule, after checking it with nft.
 .I port
 is a number, a range like 8000\-8010, or any. Without addresses the rule applies to IPv4 and IPv6.
-Without an action it accepts the traffic. For example:
-.IP
-firewallo-ctl add lan2wan tcp 8090 from 10.0.0.0/24 comment "web app"
+Without an action it accepts the traffic
 .TP
-.BI del " zone number"
+.BR add " \fIzone\fR " rule " \fItext\fR"
+write any nftables rule, for example
+.B firewallo\-ctl add lan2wan rule "meta l4proto icmp accept"
+.TP
+.BR edit " \fIzone number\fR ..."
+replace a rule with a new one, given with the same words as
+.BR add .
+It keeps its place: the first rule that matches wins
+.TP
+.BR move " \fIzone number new-number\fR"
+move a rule. It can pass over other rules, not over hand\-written shell code
+.TP
+.BR del " \fIzone number\fR"
 delete the rule with that number in
 .BR list .
 The numbers of the following rules change
-.IP
-.BR add " and " del
-change only the file, the running rules change with
-.BR apply .
-The previous version of the file is kept in
-.I /var/lib/firewallo/backup
+.SS NAT
 .TP
-.BI apply " seconds"
-load the rules written in
-.IR /etc/firewallo ,
-as the start menu entry does: wrong rules are reported and skipped. Without a
+.B nat
+numbered rules in firewallo.nat. The masquerade of LANRANGE on the WAN interfaces is automatic and is not listed
+.TP
+.BR "nat dnat" " \fIinterface\fR " tcp | udp " \fIport address\fR [" toport " \fIport\fR] [" from " \fIaddress\fR] [" comment " \fItext\fR] [" log ]
+port forwarding. The traffic must also be accepted by a rule, for example in wan2dmz
+.TP
+.BR nat " " masquerade | snat " [\fInew address\fR] \fIinterface source\fR [" tcp | udp " \fIport\fR] [" comment " \fItext\fR] [" log ]
+.TP
+.BR "nat edit" " \fInumber\fR " dnat | masquerade | snat " ..."
+replace a NAT rule, without moving it
+.TP
+.BR "nat move" " \fInumber new-number\fR"
+move a NAT rule
+.TP
+.BR "nat del" " \fInumber\fR"
+.SS DPI (experimental, IPv4 only)
+.TP
+.B dpi
+traffic sent to Suricata, blocked services, services that can be blocked
+.TP
+.BR "dpi add" " \fIname from to\fR [" tcp | udp "] [" port " \fIport\fR] [" sport " \fIport\fR] [" noquic ]
+send traffic to Suricata. QUIC is rejected unless
+.B noquic
+is given
+.TP
+.BR "dpi del" " \fIname\fR"
+.TP
+.BR dpi " " block | unblock " \fIservice\fR"
+effective at once, without
+.B apply
+.SS Configuration
+.TP
+.B conf
+interfaces, networks and DNS servers in firewallo.conf
+.TP
+.BR "conf set" " \fIname value\fR"
+for example
+.B firewallo\-ctl conf set WANIF "ens19 ppp0"
+.TP
+.BR read " \fIfile\fR"
+.TP
+.BR write " \fIfile md5 content\fR"
+read or replace a whole file: a zone, dpi, conf, nat, mangle, route, interfaces, sysctl.
+.I md5
+is that of the current content, or new; the content is in base64. The network interfaces and the kernel settings
+change at the next boot
+.TP
+.BR export " \fIfile\fR"
+.TP
+.BR import " \fIfile\fR"
+back up and restore
+.I /etc/firewallo
+.SS Running rules
+.TP
+.BR apply " [\fIseconds\fR]"
+load the rules as the start menu entry does: wrong rules are reported and skipped. Without a
 .B confirm
 within the given seconds (default 60) the previous rules come back, even if the connection was lost.
-Only the nftables rules go back: routes, kernel settings and the files in
-.I /etc/firewallo
-stay as they are
+Only the nftables rules go back: routes, kernel settings and files stay as they are
 .TP
 .B confirm
 keep the rules loaded by
@@ -95,6 +136,20 @@ go back to the previous rules without waiting
 .B save
 load the running rules at boot too. Refused while they are waiting for a
 .B confirm
+.TP
+.BR stop ", " reset
+.B open the firewall:
+all traffic is accepted.
+.B stop
+keeps the NAT rules
+.SH ENVIRONMENT
+.TP
+.B FIREWALLO_CTL_EDIT
+set to no, for example in the command of an SSH key, it refuses
+.B write
+and
+.BR import :
+those files are scripts run by root, so who can write them controls the machine
 .SH OPTIONS
 .TP
 .B \-\-json

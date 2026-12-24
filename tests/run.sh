@@ -323,6 +323,90 @@ check "del: le altre restano, con i numeri nuovi" json dopo.json '[r["text"].spl
 check "del: il commento del vecchio Add Rule va via, quello dell'utente no" bash -c "! grep -q vecchia '$C/file_dopo' && grep -qx '#MIO COMMENTO' '$C/file_dopo'"
 check "del: copia del file di prima" bash -c "ls '$C/var/lib/firewallo/backup/lan2wan'"
 
+echo "== firewallo-ctl: conf, port, nat, dpi, file, backup"
+prepare tutto; C=$W/tutto; mkdir -p "$C/var/log/firewallo/suricata" "$C/bin" "$C/sys/network" "$C/sys/sysctl.d"
+printf '#!/bin/bash\n[ "$1" != is-active ]\n' > "$C/bin/systemctl"
+cat > "$C/bin/journalctl" <<'A'
+#!/bin/bash
+echo "2026-12-24T10:00:00 fw kernel: ACCEPTED tcp 80 lan2wan : IN=ens18 OUT=ens19 SRC=10.0.0.5 DST=1.2.3.4 PROTO=TCP SPT=5000 DPT=80"
+echo "2026-12-24T10:00:01 fw kernel: usb 1-1: new device"
+echo "2026-12-24T10:00:02 fw kernel: INPUT_DROP : IN=ens19 OUT= SRC=5.6.7.8 DST=1.1.1.1 PROTO=TCP SPT=1 DPT=22"
+A
+chmod +x "$C"/bin/*; printf 'auto lo\niface lo inet loopback\n' > "$C/sys/network/interfaces"
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH" FIREWALLO_ETC="$PWD/sys"
+E=etc/firewallo
+ctl() { usr/sbin/firewallo-ctl "$@"; }
+no() { ctl "$@" > no.out 2>&1; echo "$? $*" >> no.rc; }
+si() { ctl "$@" > si.out 2>&1 || { echo "$*: $(cat si.out)" >> si.ko; }; }
+md() { md5sum < "$1" | cut -d ' ' -f 1; }
+somma() { find $E sys -type f -exec md5sum {} + | sort; }
+si port add lan2fw tcp 8443; si port add lan2fw udp 5000:5010; si port del lan2fw tcp 22
+si conf set WANIF "ens19  ppp0"; si conf set DNS4 ""; si conf set LANRANGE "10.1.0.0/16"; ctl --json conf > conf.json
+si add lan2wan rule 'meta l4proto icmp counter accept comment "ping"'
+si nat dnat ens19 tcp 443 10.40.40.10 toport 8443 from 1.2.3.0/24 comment "sito web" log
+si nat masquerade ens19 10.40.40.0/24; si nat snat 5.5.5.5 ens19 10.50.0.0/16 tcp 25 comment posta
+# come li scrivono i wizard del menù
+echo '$NFT "add rule ip nat POSTROUTING ip saddr "10.9.0.0/24" oifname "ens19" log prefix \" POSTROUTING vecchia : \" counter masquerade"' >> $E/nat/firewallo.nat
+ctl --json nat > nat.json; si nat del 2; ctl --json nat > nat2.json
+si dpi add UFFICIO 10.0.0.0/8 0.0.0.0/0; si dpi add DNS_SOLO 10.0.0.0/8 0.0.0.0/0 udp port 53 noquic; si dpi del UFFICIO
+if command -v suricata > /dev/null; then si dpi block YouTube; si dpi block DNS; si dpi unblock DNS; fi
+ctl --json dpi > dpi.json
+ctl --json read route > read.json; si write route $(md $E/route/firewallo.route) $(printf '# nuova\nexport ROTTA=1\n' | base64 -w0)
+si write sysctl new $(printf 'net.ipv4.ip_forward=1\n' | base64 -w0); si write interfaces $(md sys/network/interfaces) $(printf 'auto lo\niface lo inet loopback\n# mio\n' | base64 -w0)
+ctl --json logs 1h > logs.json; ctl --json logs 1d INPUT_DROP > logs2.json
+Z=$E/filter/dmz2dmz; printf '# mio\n$NFT "add rule inet filter dmz2dmz tcp dport 1 counter accept"\n#COMMENT: due\n$NFT "insert rule inet filter dmz2dmz \\\n  tcp dport 2 counter accept"\n# fine\n$NFT "add rule inet filter dmz2dmz tcp dport 3 counter accept"\nfor i in 1; do :; done\n' > $Z
+si edit dmz2dmz 1 udp 11 from 10.0.0.1 comment primo; si edit dmz2dmz 2 rule 'tcp dport 22 counter drop comment "due"'; si edit dmz2dmz 3 tcp 33 log drop; cat $Z > edit.txt
+Z=$E/filter/dmz2fw; printf '# mio\n$NFT "add rule inet filter dmz2fw tcp dport 1 counter accept"\n#COMMENT: due\n$NFT "add rule inet filter dmz2fw \\\n  tcp dport 2 counter accept"\n# sopra la tre\n$NFT "add rule inet filter dmz2fw tcp dport 3 counter accept"\nif true ; then\n$NFT "add rule inet filter dmz2fw tcp dport 4 counter accept"\nfi\n$NFT "insert rule inet filter dmz2fw tcp dport 5 counter accept"\n$NFT "add rule inet filter dmz2fw tcp dport 6 counter accept"\n$NFT "add rule inet filter dmz2fw tcp dport 7 counter accept"' > $Z
+si move dmz2fw 2 1; cat $Z > move1.txt; si move dmz2fw 1 3; cat $Z > move2.txt; si move dmz2fw 9 8; cat $Z > move3.txt
+si nat masquerade ens19 10.11.0.0/24 comment ultima; si nat move 4 2; ctl --json nat > nat4.json; si nat move 2 4; si nat del 4
+si nat edit 3 masquerade ens19 10.8.0.0/24 comment vecchia; ctl --json nat > nat3.json
+si --json export; cp si.out export.json; si export copia.tar.gz
+somma > prima_no
+no conf set WANIF 'ens19;reboot'; no conf set LANRANGE 10.0.0.1; no conf set NFT /bin/sh; no conf set DNS1 dns.example; no conf set IPV6 forse
+no port add lan2fw tcp any; no port add lan2fw tcp 8443; no port del lan2fw tcp 9; no port add lan2fw icmp 1
+no add lan2wan rule 'accept"; touch PRESO; "'; no add lan2wan rule '$(touch PRESO) accept'; no add lan2wan rule '`touch PRESO`'; no add lan2wan rule 'accept; flush ruleset'
+no add lan2wan rule 'boh'; no add lan2wan rule $'accept\nflush ruleset'
+no nat dnat 'ens19"' tcp 80 10.0.0.1; no nat dnat ens19 tcp 80 10.0.0.0/24; no nat dnat ens19 icmp 80 10.0.0.1; no nat masquerade ens19 fd00::/8; no nat del 99; no edit dmz2dmz 9 tcp 1; no move dmz2fw 1 1; no move dmz2fw 1 99; no move dmz2fw 3 5; no move dmz2fw 8 7; no move dmz2fw 1 x; no move dmz2fw 1; no nat move 1 2; no nat move 1 0; no edit dmz2dmz 4 tcp 1; no edit dmz2dmz 1 rule 'boh'; no edit dmz2dmz x tcp 1; no edit dmz2dmz 1; no nat edit 9 masquerade ens19 10.0.0.0/8; no nat edit 1 masquerade ens19 10.0.0.0/8; no nat edit 1 del; no nat pippo
+no dpi add 'x y' 10.0.0.0/8 0.0.0.0/0; no dpi add DNS_SOLO 10.0.0.0/8 0.0.0.0/0; no dpi del BOH; no dpi block BOH
+no read ../passwd; no read /etc/passwd; no write route sbagliato aGE=; no write route $(md $E/route/firewallo.route) $(echo 'if then' | base64 -w0)
+no write conf $(md $E/firewallo.conf) $(echo 'LANIF="x"' | base64 -w0); no logs 5m; no import base64:aGVsbG8=
+mkdir -p male/etc/firewallo; cp $E/firewallo.conf male/etc/firewallo; ln -s /etc/passwd male/etc/firewallo/link; tar -C male -czf male.tar.gz etc; no import male.tar.gz
+rm male/etc/firewallo/link; tar -C male -czf male2.tar.gz --transform 's|etc/firewallo/firewallo.conf|etc/firewallo/../../x|' -P etc; no import male2.tar.gz
+export FIREWALLO_CTL_EDIT=no; no write route $(md $E/route/firewallo.route) aGE=; no import copia.tar.gz; unset FIREWALLO_CTL_EDIT
+printf 'WANIF=(ens19 \\\nppp0)\n' > conf_array; cp $E/firewallo.conf conf.buona; sed -i '/^WANIF=/d' $E/firewallo.conf; cat conf_array >> $E/firewallo.conf; md $E/firewallo.conf > array1; no conf set WANIF ens19; md $E/firewallo.conf > array2; cp conf.buona $E/firewallo.conf
+somma > dopo_no
+bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; nft list ruleset > attive; ctl --json ruleset > ruleset.json; ctl --json last-start > last.json
+somma > prima_import; echo '# rovinato' >> $E/filter/lan2wan
+si --json import "base64:$(python3 -I -c 'import json; print(json.load(open("export.json"))["data"])')"; somma > dopo_import
+si stop; ctl --json status > fermo.json; nft list table ip nat > nat_stop 2>&1; ctl apply > /dev/null 2>&1; si reset; ctl --json status > fermo2.json
+A
+( cd "$C" && timeout 100 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
+check "tutti i comandi giusti riescono" test ! -e "$C/si.ko"
+[ ! -e "$C/si.ko" ] || cat "$C/si.ko"
+check "conf: valori scritti, commenti della riga conservati" bash -c "grep -q '^WANIF=\"ens19 ppp0\" .*# WAN' '$C/etc/firewallo/firewallo.conf' && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not (d[\"conf\"][\"DNS4\"]==\"\" and d[\"interfaces\"][0][\"name\"]==\"lo\"))' '$C/conf.json'"
+check "port: aperte e chiuse nelle regole attive" bash -c "grep -q 'dport 8443' '$C/attive' && grep -q 'udp dport 5000-5010' '$C/attive' && ! sed -n '/chain lan2fw/,/}/p' '$C/attive' | grep -q 'dport 22 '"
+check "add rule: regola qualsiasi caricata" bash -c "sed -n '/chain lan2wan/,/}/p' '$C/attive' | grep -q 'l4proto icmp.*ping'"
+check "nat: elenco, comprese le regole dei wizard" json nat.json '[r["chain"] for r in d["rules"]]==["PREROUTING","POSTROUTING","POSTROUTING","POSTROUTING"] and d["rules"][3]["text"].startswith("ip saddr 10.9.0.0/24 oifname ens19")'
+check "nat: dnat e snat caricati, quella tolta no" bash -c "grep -q 'iifname \"ens19\" ip saddr 1.2.3.0/24 tcp dport 443 .*dnat to 10.40.40.10:8443' '$C/attive' && grep -q 'tcp dport 25.*snat to 5.5.5.5' '$C/attive' && ! grep -q '10.40.40.0/24' '$C/attive' && ! grep -q WRONG '$C/start.out'"
+printf '# mio\n$NFT "add rule inet filter dmz2dmz ip saddr 10.0.0.1 udp dport 11 counter accept comment \\"primo\\""\n#COMMENT: due\n$NFT "insert rule inet filter dmz2dmz tcp dport 22 counter drop comment \\"due\\""\n# fine\n$NFT "add rule inet filter dmz2dmz tcp dport 33 log prefix \\"dmz2dmz : \\" counter drop"\nfor i in 1; do :; done\n' > "$C/edit.atteso"
+check "edit: regole cambiate senza spostarle, il resto del file intatto" cmp "$C/edit.atteso" "$C/edit.txt"
+check "move: in su, con il suo commento" bash -c "[ \"\$(grep -oE 'dport [0-9]|#.*' '$C/move1.txt' | tr '\n' ' ')\" = '# mio #COMMENT: due dport 2 dport 1 # sopra la tre dport 3 dport 4 dport 5 dport 6 dport 7 ' ]"
+check "move: in giù e in fondo al file" bash -c "[ \"\$(grep -oE 'dport [0-9]' '$C/move2.txt' | tr -d 'dport \n')\" = 1324567 ] && [ \"\$(grep -oE 'dport [0-9]' '$C/move3.txt' | tr -d 'dport \n')\" = 1324576 ] && [ \$(wc -l < '$C/move3.txt') = 13 ]"
+check "nat move" json nat4.json '["10.11.0" in r["text"] for r in d["rules"]]==[False,True,False,False]'
+check "nat edit: cambiata solo quella" json nat3.json '"ip saddr 10.8.0.0/24 counter masquerade" in d["rules"][2]["text"] and len(d["rules"])==3 and "8443" in d["rules"][0]["text"]'
+check "dpi: regole di traffico" json dpi.json 'd["names"]==["DNS_SOLO"] and "YouTube" in d["services"]'
+! command -v suricata >/dev/null || check "dpi: servizi bloccati e sbloccati" json dpi.json 'd["blocked"]==["YouTube"]'
+check "read e write: file cambiati" bash -c "grep -q ROTTA '$C/etc/firewallo/route/firewallo.route' && grep -q ip_forward '$C/sys/sysctl.d/firewallo.conf' && grep -q '# mio' '$C/sys/network/interfaces'"
+check "logs: solo righe del firewall, filtro" bash -c "python3 -I -c 'import json,sys; a=json.load(open(sys.argv[1]))[\"text\"]; b=json.load(open(sys.argv[2]))[\"text\"]; sys.exit(not (len(a.splitlines())==2 and len(b.splitlines())==1 and \"DROP\" in b))' '$C/logs.json' '$C/logs2.json'"
+check "comandi sbagliati: tutti rifiutati ($(wc -l < "$C/no.rc"))" bash -c "[ \$(wc -l < '$C/no.rc') = 54 ] && ! grep -q '^0' '$C/no.rc'"
+grep '^0' "$C/no.rc"
+check "comandi sbagliati: nessun file cambiato, niente eseguito" bash -c "cmp '$C/prima_no' '$C/dopo_no' && cmp '$C/array1' '$C/array2' && [ ! -e '$C/PRESO' ]"
+check "ruleset e last-start" bash -c "python3 -I -m json.tool '$C/ruleset.json' | grep -q 'chain lan2wan' && python3 -I -m json.tool '$C/last.json' | grep -q 'Start Firewall'"
+check "export e import: torna la configurazione di prima" cmp "$C/prima_import" "$C/dopo_import"
+check "stop: firewall aperto" json fermo.json 'd["running"] is False and d["pending"] is None'
+check "reset dopo apply: firewall aperto, niente in prova" json fermo2.json 'd["running"] is False and d["pending"] is None'
+
 echo "== firewallo-ctl apply, confirm, rollback, save"
 # systemd qui non c'è: systemd-run finto aspetta 3 secondi (o fallisce, se esiste il file "rotto") e systemctl stop lo ferma
 prepare apply; C=$W/apply; mkdir "$C/bin"

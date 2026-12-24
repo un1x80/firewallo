@@ -235,6 +235,7 @@ DPI_MARK="0x40000000"
 DPI_FILE=${DPI_FILE:-/etc/firewallo/filter/dpi}
 DPI_RULES=${DPI_RULES:-/etc/firewallo/suricata/block.rules}
 DPI_SERVICE="firewallo-suricata.service"
+SURICATA_YAML=${SURICATA_YAML:-/etc/firewallo/suricata/suricata.yaml}
 DPI_SERVICES=${DPI_SERVICES:-/usr/share/firewallo/data/dpi_services}
 DPI_SID_BASE=1000000 #sid delle regole locali: da 1000001, per non scontrarsi con regole scaricate
 
@@ -342,6 +343,23 @@ suricata_unblock () {
 local tmp
 tmp=$(mktemp) || return 1
 grep -vF "msg:\"firewallo: $1\";" "$DPI_RULES" > "$tmp" ; cat "$tmp" > "$DPI_RULES" ; rm -f "$tmp"
+}
+
+#Applica block.rules: prima lo prova con suricata -T, se è sbagliato rimette la copia precedente
+suricata_apply () {
+    local out
+    echo "${DPI_TESTING:-Controllo delle regole con Suricata...}"
+    if ! out=$(suricata -T -c "$SURICATA_YAML" 2>&1) ; then
+        cp -p "$DPI_RULES.bck" "$DPI_RULES"
+        color_text "red" "${DPI_TEST_FAILED:-Regole non valide, rimesse quelle di prima:}"
+        echo "$out" | grep -iE 'error|err:' | tail -5
+        return 1
+    fi
+    if systemctl is-active --quiet $DPI_SERVICE ; then
+        systemctl reload $DPI_SERVICE
+    else
+        systemctl enable --now $DPI_SERVICE
+    fi && color_text "green" "${DPI_APPLIED:-Regole di Suricata applicate.}"
 }
 
 #Avvisi sul DPI per il menù: stampa solo se c'è qualcosa che non va

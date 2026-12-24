@@ -20,30 +20,12 @@ source /usr/share/firewallo/lib/firewallo.lib
 # Wizard dei blocchi di Suricata: servizi (per nome del sito) e protocolli.
 # Le regole sono in block.rules, una serie per servizio con msg "firewallo: <nome>".
 # Elenco dei servizi e dei loro domini: /usr/share/firewallo/data/dpi_services
-SURICATA_YAML=${SURICATA_YAML:-/etc/firewallo/suricata/suricata.yaml}
 
 if ! command -v suricata > /dev/null ; then
     color_text "red" "${DPI_NO_SURICATA:-Suricata non è installato: apt install suricata.}"
     read -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER ; exit 1
 fi
 mkdir -p "$(dirname "$DPI_RULES")" ; touch "$DPI_RULES"
-
-# Applica block.rules: prima lo prova con suricata -T, se è sbagliato rimette la copia precedente
-apply_rules () {
-    local out
-    echo "${DPI_TESTING:-Controllo delle regole con Suricata...}"
-    if ! out=$(suricata -T -c "$SURICATA_YAML" 2>&1) ; then
-        cp -p "$DPI_RULES.bck" "$DPI_RULES"
-        color_text "red" "${DPI_TEST_FAILED:-Regole non valide, rimesse quelle di prima:}"
-        echo "$out" | grep -iE 'error|err:' | tail -5
-        return 1
-    fi
-    if systemctl is-active --quiet $DPI_SERVICE ; then
-        systemctl reload $DPI_SERVICE
-    else
-        systemctl enable --now $DPI_SERVICE
-    fi && color_text "green" "${DPI_APPLIED:-Regole di Suricata applicate.}"
-}
 
 show_status () {
     banner_show
@@ -80,7 +62,7 @@ block_menu () {
     [ ${#sel[@]} -gt 0 ] || return 0
     cp -p "$DPI_RULES" "$DPI_RULES.bck"
     for choice in "${sel[@]}" ; do suricata_block "$choice" ; done
-    apply_rules && offer_lan_rule
+    suricata_apply && offer_lan_rule
 }
 
 # Senza regole in filter/dpi a Suricata non arriva niente: propone la LAN verso internet, con QUIC bloccato
@@ -116,7 +98,7 @@ unblock_menu () {
     [ ${#sel[@]} -gt 0 ] || return 0
     cp -p "$DPI_RULES" "$DPI_RULES.bck"
     for choice in "${sel[@]}" ; do suricata_unblock "$choice" ; done
-    apply_rules
+    suricata_apply
 }
 
 while true ; do

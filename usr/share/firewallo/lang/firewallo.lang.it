@@ -164,3 +164,6 @@ SAVE_PENDING_APPLY="ERRORE: regole in prova, non salvate. Prima: firewallo-ctl c
 CTL_USE_APPLY="Per attivare la modifica: firewallo-ctl apply"
 CTL_ADDED="Aggiunta regola"
 CTL_DELETED="Tolta regola"
+CTL_EDITED="Cambiata regola"
+CTL_MOVED="Spostata regola"
+CTL_IMPORTED="Configurazione ripristinata, quella di prima è in"
