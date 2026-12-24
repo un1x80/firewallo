@@ -1,0 +1,7 @@
+#!/bin/bash
+# Avvio della macchina (firewallo.service): carica le regole salvate con saveconf.
+# Se nft le rifiuta non si resta aperti: si parte dalla configurazione in /etc/firewallo.
+RULES="/var/lib/firewallo/rules.nft"
+/usr/sbin/nft -f "$RULES" && exit 0
+echo "firewallo: $RULES not loaded, starting from /etc/firewallo" >&2
+exec /usr/libexec/firewallo/firewallo.nft start

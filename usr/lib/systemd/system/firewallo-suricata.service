@@ -1,0 +1,19 @@
+[Unit]
+Description=Suricata for the Firewallo DPI (NFQUEUE 0)
+Documentation=man:firewallo(8) man:suricata(8)
+# Separate from suricata.service, which belongs to the suricata package and is not touched
+After=network.target firewallo.service
+ConditionPathExists=/usr/bin/suricata
+
+[Service]
+Type=forking
+PIDFile=/run/firewallo-suricata.pid
+ExecStart=/usr/bin/suricata -D -q 0 -c /etc/firewallo/suricata/suricata.yaml --pidfile /run/firewallo-suricata.pid
+# SIGUSR2: reloads the rules without stopping
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

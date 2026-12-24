@@ -20,8 +20,8 @@
 #Setup preliminare
 ORARIO=`date`
 DIRCONF="/etc/firewallo"
-DIRBIN="/usr/local/firewallo/bin"
-DIRLIB="/usr/local/firewallo/lib"
+DIRBIN="/usr/share/firewallo/bin"
+DIRLIB="/usr/share/firewallo/lib"
 source $DIRCONF/firewallo.conf
 source $DIRLIB/firewallo.lib
 source $DIRLIB/wiz.lib
@@ -39,7 +39,7 @@ fi
 
 # Carica il file di traduzione
 load_translations() {
-    local lang_file="$DIRCONF/lang/firewallo.lang.$LANG"
+    local lang_file="/usr/share/firewallo/lang/firewallo.lang.$LANG"
     if [[ -f "$lang_file" ]]; then
         source "$lang_file"
     else
@@ -53,9 +53,9 @@ networking () {
 		$EDITOR /etc/network/interfaces
 }
 
-#Funziona che apre in editor il file /etc/sysctl.conf
+#Apre in editor le impostazioni del kernel. /etc/sysctl.conf da Debian 13 non viene più letto al boot
 sysctl  () {
-    	$EDITOR /etc/sysctl.conf
+    	$EDITOR /etc/sysctl.d/firewallo.conf
 }
 
 #Funzione che apre in editor il file di conf fi firewallo
@@ -108,13 +108,13 @@ route  () {
 #Funzione di start di Firewallo
 start () {
 check_process_firewallo || exit 1 ;
-/etc/init.d/firewallo.nft start
+/usr/libexec/firewallo/firewallo.nft start
 }
 
 #Funzione di stop di Firewallo
 stop () {
 check_process_firewallo || exit 1 ;
-/etc/init.d/firewallo.nft stop
+/usr/libexec/firewallo/firewallo.nft stop
 
 }
 
@@ -127,11 +127,11 @@ start
 #Funzione di reset 
 reset () {
 check_process_firewallo || exit 1 ;
-/etc/init.d/firewallo.nft reset
+/usr/libexec/firewallo/firewallo.nft reset
 }
 #Funzione di visualizzazione dello status
 status () {
-less $DIRCONF/status.log
+less $LOGF
 }
 
 #Funzione di list delle regole 
@@ -143,7 +143,7 @@ main
 #Funzione di salvataggio delle regole ed enable del servizio su systemd
 saveconf () {
 restart #Mi assicuro che il firewall sia startato se no che regole salvo.
-echo "Save Conf to /etc/nftables.conf and enable nftables at startup."
+echo "Save the running rules to $RULES_SAVED and load them at startup."
 save_rules
 echo "Press Any key to continue ...."
 read OK

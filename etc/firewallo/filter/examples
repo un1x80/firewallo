@@ -1,5 +1,5 @@
 # NFTABLES Example Rules:
-$NFT "add rule ip filter lan2wan ip saddr 192.168.1.32 ip daddr 2.3.4.5 tcp dport 80 \
+$NFT "add rule inet filter lan2wan ip saddr 192.168.1.32 ip daddr 2.3.4.5 tcp dport 80 \
 log prefix \"ACCEPTED tcp 80 lan2wan from 192.168.1.32 to 2.3.4.5 : \" counter accept"
 
 # CHAIS

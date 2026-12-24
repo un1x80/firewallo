@@ -1,0 +1,126 @@
+---
+# Installa o aggiorna Firewallo. Il pacchetto si crea dalla copia del repository che contiene
+# questo playbook: in Semaphore è il ramo test scaricato da GitHub, da terminale sono i file locali.
+# Le configurazioni già personalizzate in /etc/firewallo non vengono toccate.
+# Opzioni (extra vars): run_local_tests=true   esegue prima tests/run.sh (servono nft e unshare)
+#                       start_firewall=false   installa senza avviare il firewall
+- name: Installare Firewallo
+  hosts: firewallo
+  become: true
+  vars:
+    repo_dir: "{{ playbook_dir }}/.."
+    run_local_tests: false
+    start_firewall: true
+  tasks:
+    - name: Eseguire i test locali
+      ansible.builtin.command: "bash {{ repo_dir }}/tests/run.sh"
+      delegate_to: localhost
+      become: false
+      run_once: true
+      changed_when: false
+      when: run_local_tests | bool
+
+    - name: Creare la directory temporanea per il pacchetto
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: firewallo_
+      register: build_dir
+      delegate_to: localhost
+      become: false
+      run_once: true
+      changed_when: false
+
+    - name: Creare il pacchetto .deb con build.sh
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ repo_dir }}/usr/share/doc/firewallo/build.sh"
+          - batch
+          - "{{ build_dir.path }}"
+      delegate_to: localhost
+      become: false
+      run_once: true
+      changed_when: false
+
+    - name: Trovare il pacchetto creato
+      ansible.builtin.find:
+        paths: "{{ build_dir.path }}"
+        patterns: "*.deb"
+      register: built
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Copiare il pacchetto sul server
+      ansible.builtin.copy:
+        src: "{{ built.files[0].path }}"
+        dest: /var/cache/firewallo.deb
+        mode: "0644"
+
+    - name: Eliminare la directory temporanea
+      ansible.builtin.file:
+        path: "{{ build_dir.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      run_once: true
+      changed_when: false
+
+    - name: Verificare se esiste già una configurazione
+      ansible.builtin.stat:
+        path: /etc/firewallo
+      register: conf_dir
+
+    - name: Salvare una copia della configurazione
+      ansible.builtin.shell:
+        cmd: umask 077 && tar -czf "/var/backups/firewallo-$(date +%Y%m%d-%H%M%S).tar.gz" -C / etc/firewallo
+      when: conf_dir.stat.exists
+      changed_when: true
+
+    # File personalizzati = md5 diverso da quello registrato da dpkg (o non registrato)
+    - name: Elencare i file personalizzati
+      ansible.builtin.shell:
+        cmd: |
+          set -eo pipefail
+          export LC_ALL=C
+          comm -23 \
+            <(find /etc/firewallo -type f ! -name status.log ! -name '*.dpkg-*' -exec md5sum {} + | sort) \
+            <({ dpkg-query -W -f='${Conffiles}\n' firewallo 2>/dev/null || true; } | awk 'NF >= 2 {print $2 "  " $1}' | sort)
+        executable: /bin/bash
+      register: custom_conf
+      when: conf_dir.stat.exists
+      changed_when: false
+
+    - name: Aggiornare l'elenco dei pacchetti
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    # Non si usa il modulo apt: salterebbe un pacchetto con lo stesso numero di versione
+    - name: Installare il pacchetto mantenendo le configurazioni
+      ansible.builtin.command:
+        argv:
+          - apt-get
+          - install
+          - -y
+          - --reinstall
+          - --allow-downgrades
+          - -o
+          - Dpkg::Options::=--force-confdef
+          - -o
+          - Dpkg::Options::=--force-confold
+          - /var/cache/firewallo.deb
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      changed_when: true
+
+    - name: Verificare che i file personalizzati siano intatti
+      ansible.builtin.command:
+        cmd: md5sum --quiet -c -
+        stdin: "{{ custom_conf.stdout }}"
+      when: custom_conf.stdout | default('') | length > 0
+      changed_when: false
+
+    - name: Avviare il firewall e controllare l'accesso
+      ansible.builtin.include_tasks: tasks/reload_firewall.yml
+      when: start_firewall | bool

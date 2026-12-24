@@ -127,7 +127,7 @@ fi
 # Creazione della struttura del pacchetto .deb
 mkdir -p $PKG_DIR/DEBIAN
 chmod 0755 $PKG_DIR/DEBIAN
-VERSION_FILE=$SRC_DIR/usr/local/firewallo/lib/version
+VERSION_FILE=$SRC_DIR/usr/share/firewallo/lib/version
 #I rami più vecchi hanno ancora VERS in firewallo.conf
 if [ ! -f "$VERSION_FILE" ] ; then
   VERSION_FILE=$SRC_DIR/etc/firewallo/firewallo.conf
@@ -138,7 +138,7 @@ if [ "$VERSION" = "" ] ; then
   exit 1
 fi
 DEB_FILE="$OUT_DIR/firewallo_pkg_${VERSION}_${DATE}.deb"
-conffiles=$(find $SRC_DIR/etc/firewallo -type f | sed "s|$SRC_DIR||")
+conffiles=$(find $SRC_DIR/etc -type f | sed "s|$SRC_DIR||")
 
 # Creazione del file control per il pacchetto .deb
 cat <<EOF > $PKG_DIR/DEBIAN/control
@@ -176,9 +176,34 @@ if [ -f "$CONF" ] && bash -c '. "$1" ; [ "$NFT" = "" ] && [ "$IPT" != "" ]' prei
   echo "firewallo: menu nft-iptables -> nftables, convert your own iptables rules, start, saveconf. Then upgrade."
   exit 1
 fi
+# File che stavano in /etc/firewallo fino alla 27.1~test1
+for f in /etc/firewallo/lang/firewallo.lang.it /etc/firewallo/lang/firewallo.lang.en /etc/firewallo/mangle/.tmp ; do
+  dpkg-maintscript-helper rm_conffile "$f" 27.1~test1 firewallo -- "$@"
+done
 exit 0
 EOF
 chmod 0755 $PKG_DIR/DEBIAN/preinst
+{ echo '#!/bin/bash' ; sed -n '/^# File che stavano/,/^done/p' $PKG_DIR/DEBIAN/preinst
+cat <<'EOF2'
+if [ "$1" = "purge" ]; then
+  rm -rf "${DPKG_ROOT:-}/var/lib/firewallo" "${DPKG_ROOT:-}/var/log/firewallo" "${DPKG_ROOT:-}/etc/firewallo/suricata"
+fi
+exit 0
+EOF2
+} > $PKG_DIR/DEBIAN/postrm
+chmod 0755 $PKG_DIR/DEBIAN/postrm
+
+# prerm: alla rimozione le regole attive restano, ma al prossimo avvio non si caricano più
+cat <<'EOF' > $PKG_DIR/DEBIAN/prerm
+#!/bin/bash
+if [ "$1" = "remove" ] && [ "${DPKG_ROOT:-}" = "" ]; then
+  systemctl disable firewallo.service 2>/dev/null
+  systemctl disable --now firewallo-suricata.service 2>/dev/null
+fi
+exit 0
+EOF
+chmod 0755 $PKG_DIR/DEBIAN/prerm
+mkdir -p $PKG_DIR/var/log/firewallo/suricata $PKG_DIR/var/lib/firewallo
 
 # Creazione dello script postinst per la configurazione post-installazione
 cat <<'EOF' > $PKG_DIR/DEBIAN/postinst
@@ -186,74 +211,68 @@ cat <<'EOF' > $PKG_DIR/DEBIAN/postinst
 # DPKG_ROOT è valorizzato da dpkg solo quando si installa in una directory diversa da /
 R="${DPKG_ROOT:-}"
 
-# Suricata serve solo al DPI: è raccomandato, non obbligatorio. Senza Suricata non si configura niente.
-# (apt non si può lanciare da qui: dpkg è già in uso)
-if [ "$R" = "" ] && ! command -v suricata >/dev/null 2>&1; then
-    echo "firewallo: suricata is not installed, DPI is not available (apt install suricata, then reinstall firewallo)"
-    exit 0
-fi
+# File che stavano in /etc/firewallo fino alla 27.1~test1
+for f in /etc/firewallo/lang/firewallo.lang.it /etc/firewallo/lang/firewallo.lang.en /etc/firewallo/mangle/.tmp ; do
+  dpkg-maintscript-helper rm_conffile "$f" 27.1~test1 firewallo -- "$@"
+done
+rm -f "$R/etc/firewallo/status.log" #ora in /var/log/firewallo
+# Directory vuote dei percorsi vecchi: rmdir non tocca quelle con dentro file dell'utente
+rmdir "$R/etc/firewallo/lang" 2>/dev/null
+find "$R/usr/local/firewallo" -depth -type d -empty -delete 2>/dev/null
 
-# suricata.yaml: si sostituisce solo se l'utente non lo ha modificato
-NEW_YAML="$R/usr/local/firewallo/ansible/postinst/suricata.yaml"
-CUR_YAML="$R/etc/suricata/suricata.yaml"
-STATE="$R/var/lib/firewallo/suricata.yaml.md5"   # md5 dell'ultimo file installato da firewallo
-# md5 dei suricata.yaml distribuiti da firewallo prima che esistesse STATE
-KNOWN="0f50e1a86a399f2cbd855532d6d07885 7f8bd4f3eeb51a84a7b12d49520eda7c 95826cf292e1b352543c0e7186393dc2 dda1874ee818e653e71bfc1474ea6dba ea19cb31fbe04c1c0d45ecfaac81bffd caf37fbc1c01e6e3e774fe7450737246"
-md5_of() { md5sum < "$1" | cut -d ' ' -f 1; }
-
-YAML_CHANGED=no
-NEW_MD5=$(md5_of "$NEW_YAML")
-mkdir -p "$R/etc/suricata" "$R/var/lib/firewallo"
-if [ ! -e "$CUR_YAML" ]; then
-  REPLACE=yes
-else
-  REPLACE=no
-  CUR_MD5=$(md5_of "$CUR_YAML")
-  # md5 del file originale del pacchetto Debian suricata
-  DEBIAN_MD5=$(dpkg-query ${R:+--admindir="$R/var/lib/dpkg"} -W -f='${Conffiles}\n' suricata 2>/dev/null | awk '$1 == "/etc/suricata/suricata.yaml" {print $2}')
-  for m in $KNOWN $DEBIAN_MD5 $(cat "$STATE" 2>/dev/null); do
-    if [ "$CUR_MD5" = "$m" ]; then REPLACE=yes; fi
-  done
-fi
-
-if [ "$REPLACE" = "yes" ]; then
-  if [ "$CUR_MD5" != "$NEW_MD5" ]; then
-    # La prima copia salvata è quella originale: non va sovrascritta
-    if [ -e "$CUR_YAML" ] && [ ! -e "$CUR_YAML.bck" ]; then cp -p "$CUR_YAML" "$CUR_YAML.bck"; fi
-    install -m 644 "$NEW_YAML" "$CUR_YAML"
-    YAML_CHANGED=yes
+# Fino alla 24.9.2 saveconf scriveva in /etc/nftables.conf: quelle regole passano a firewallo.service.
+# /etc/nftables.conf è del pacchetto nftables e non si tocca.
+if [ ! -e "$R/var/lib/firewallo/rules.nft" ] && grep -q 'chain lan2fw' "$R/etc/nftables.conf" 2>/dev/null; then
+  install -m 600 "$R/etc/nftables.conf" "$R/var/lib/firewallo/rules.nft"
+  if [ "$R" = "" ] && systemctl is-enabled --quiet nftables.service 2>/dev/null; then
+    systemctl daemon-reload; systemctl enable firewallo.service
   fi
-  echo "$NEW_MD5" > "$STATE"
-elif [ "$CUR_MD5" != "$NEW_MD5" ]; then
-  install -m 644 "$NEW_YAML" "$CUR_YAML.firewallo-new"
-  echo "firewallo: /etc/suricata/suricata.yaml is customized and was kept; new version in suricata.yaml.firewallo-new"
+  echo "firewallo: the rules saved in /etc/nftables.conf are now in /var/lib/firewallo/rules.nft."
+  echo "firewallo: run start and then saveconf from the menu: until then IPv6 is not filtered."
 fi
 
-# File delle regole del wizard: Suricata non parte se manca
-mkdir -p "$R/etc/suricata/rules"
-[ -e "$R/etc/suricata/rules/block.rules" ] || echo "# Regole di firewallo (menu networkdpi-experimental -> Protocol block)" > "$R/etc/suricata/rules/block.rules"
+# Regole di blocco del wizard: Suricata non parte se il file manca
+SUR="$R/etc/firewallo/suricata"
+mkdir -p "$SUR"
+if [ ! -e "$SUR/block.rules" ]; then
+  echo "# Regole di firewallo (menu networkdpi-experimental -> Protocol block)" > "$SUR/block.rules"
+  # Fino alla 27.1~test2 erano in /etc/suricata/rules: si copiano tutte, anche quelle scritte a mano
+  grep -vE '^[[:space:]]*(#|$)' "$R/etc/suricata/rules/block.rules" >> "$SUR/block.rules" 2>/dev/null
+fi
+
+# Fino alla 27.1~test2 firewallo sostituiva suricata.service e suricata.yaml: si rimettono quelli del pacchetto suricata.
+OLD_UNIT="$R/etc/systemd/system/suricata.service"
+if grep -q 'Installato da firewallo' "$OLD_UNIT" 2>/dev/null || [ -e "$R/var/lib/firewallo/suricata.yaml.md5" ]; then
+  # Quel Suricata lavorava per il DPI di firewallo: adesso lo fa firewallo-suricata.service
+  if [ "$R" = "" ]; then systemctl disable --now suricata.service 2>/dev/null; fi
+  if grep -q 'Installato da firewallo' "$OLD_UNIT" 2>/dev/null; then rm -f "$OLD_UNIT"; fi
+  YAML="$R/etc/suricata/suricata.yaml"
+  # md5 dei suricata.yaml distribuiti da firewallo; uno modificato dall'utente resta com'è
+  OURS="0f50e1a86a399f2cbd855532d6d07885 7f8bd4f3eeb51a84a7b12d49520eda7c 95826cf292e1b352543c0e7186393dc2 dda1874ee818e653e71bfc1474ea6dba ea19cb31fbe04c1c0d45ecfaac81bffd caf37fbc1c01e6e3e774fe7450737246 $(cat "$R/var/lib/firewallo/suricata.yaml.md5" 2>/dev/null)"
+  ours() { [ -e "$1" ] && [[ " $OURS " == *" $(md5sum < "$1" | cut -d ' ' -f 1) "* ]]; }
+  if ours "$YAML"; then
+    if [ -e "$YAML.dpkg-dist" ]; then
+      mv "$YAML.dpkg-dist" "$YAML"
+    elif [ -e "$YAML.bck" ] && ! ours "$YAML.bck"; then
+      mv "$YAML.bck" "$YAML"
+    else
+      echo "firewallo: $YAML was written by firewallo and is no longer used; to get the original back:"
+      echo "firewallo:   rm $YAML && apt install --reinstall -o Dpkg::Options::=--force-confmiss suricata"
+    fi
+  elif [ -e "$YAML" ]; then
+    echo "firewallo: $YAML is customized and was kept, but firewallo now uses /etc/firewallo/suricata/suricata.yaml"
+  fi
+  rm -f "$R/var/lib/firewallo/suricata.yaml.md5"
+  echo "firewallo: DPI now runs in firewallo-suricata.service; suricata.service is disabled, enable it if you use it for something else"
+fi
 
 if [ "$R" != "" ]; then exit 0; fi
 
-# suricata.service di firewallo (coda NFQUEUE 0) in /etc/systemd/system: ha la precedenza su quello Debian,
-# che resta intatto in /lib/systemd/system. Le versioni precedenti lo sovrascrivevano.
-UNIT_CHANGED=no
-cmp -s /usr/local/firewallo/ansible/postinst/suricata.service /etc/systemd/system/suricata.service || UNIT_CHANGED=yes
-install -m 644 /usr/local/firewallo/ansible/postinst/suricata.service /etc/systemd/system/suricata.service
 systemctl daemon-reload
-
-# Suricata acceso solo dove si usa il DPI (regole "jump dpi" in /etc/firewallo/filter/dpi).
-# Con un suricata.yaml personalizzato si lascia com'è: potrebbe servire ad altro.
-if grep -q 'jump dpi' /etc/firewallo/filter/dpi 2>/dev/null; then
-  systemctl enable suricata
-  if [ "$YAML_CHANGED" = "yes" ] || [ "$UNIT_CHANGED" = "yes" ] || ! systemctl is-active --quiet suricata; then
-    systemctl restart suricata
-  fi
-elif [ "$REPLACE" = "yes" ]; then
-  systemctl disable --now suricata 2>/dev/null
-  echo "firewallo: no DPI rules, suricata stopped and disabled (the DPI wizard starts it again)"
-elif systemctl is-active --quiet suricata && [ "$UNIT_CHANGED" = "yes" ]; then
-  systemctl restart suricata
+# Suricata acceso solo dove si usa il DPI (regole "jump dpi" in /etc/firewallo/filter/dpi)
+if command -v suricata >/dev/null 2>&1 && grep -q 'jump dpi' /etc/firewallo/filter/dpi 2>/dev/null; then
+  systemctl enable firewallo-suricata.service
+  systemctl restart firewallo-suricata.service
 fi
 
 exit 0

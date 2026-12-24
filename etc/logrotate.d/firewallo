@@ -1,0 +1,8 @@
+/var/log/firewallo/suricata/*.log /var/log/firewallo/suricata/*.json {
+	weekly
+	rotate 14
+	missingok
+	notifempty
+	compress
+	copytruncate
+}

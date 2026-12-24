@@ -10,6 +10,26 @@ The release notes on GitHub are taken from here.
   Your own rules written with `iptables` or `$IPT` must be converted by hand.
 - nftables rules are now checked first and then loaded all together, in one step. A wrong rule no longer passes
   unnoticed: it is skipped and shown with its error (`WRONG RULE SKIPPED`), and all the others are loaded.
+- **IPv6 is now filtered.** Until now Firewallo only had IPv4 rules, so everything was open over IPv6 (SSH on the WAN
+  too). The filter table is now `inet filter` instead of `ip filter`: the same chains and `TCPPORT`/`UDPPORT` apply to
+  both. Rules with an IPv4 address match IPv4 only; for IPv6 use `ip6 saddr`/`ip6 daddr` in the same chain. Your files
+  that say `ip filter` keep working. **Your own scripts that run `nft ... ip filter` must use `inet filter`.**
+  This also happens on upgrade; `IPV6="no"` in `firewallo.conf` blocks all IPv6. Firewallo does not turn on IPv6 forwarding.
+- **Files moved to follow the Debian rules.** Your configuration stays in `/etc/firewallo`; the upgrade moves the rest:
+  - program: from `/usr/local/firewallo` and `/etc/init.d/firewallo.nft` to `/usr/share/firewallo` and `/usr/libexec/firewallo`;
+  - translations: from `/etc/firewallo/lang` to `/usr/share/firewallo/lang`;
+  - log of the last start: from `/etc/firewallo/status.log` to `/var/log/firewallo/status.log`;
+  - Ansible playbooks: only in the repository (`ansible/`), no longer in the package.
+- Boot: `saveconf` writes `/var/lib/firewallo/rules.nft`, loaded by the new `firewallo.service`. `/etc/nftables.conf` belongs
+  to the nftables package and is no longer changed. If the saved rules cannot be loaded, the firewall starts from
+  `/etc/firewallo` instead of staying open. **After the upgrade run `start` and `saveconf`** to filter IPv6 at boot too.
+- DPI: Suricata now runs as `firewallo-suricata.service` with its own files in `/etc/firewallo/suricata` and logs in
+  `/var/log/firewallo/suricata`. Firewallo no longer replaces `/etc/suricata/suricata.yaml` and `suricata.service`: the upgrade
+  copies `block.rules`, puts Debian's files back and disables `suricata.service`. If you use Suricata for something
+  else, enable it again: the two can run together. A customized `/etc/suricata/suricata.yaml` is kept but no longer used.
+- Removing the package disables its services; purging it also deletes saved rules and logs.
+- The `sysctl` menu entry edits `/etc/sysctl.d/firewallo.conf`: Debian 13 no longer reads `/etc/sysctl.conf` at boot.
+- The firewall starts even if its log cannot be written.
 - `restart` and `saveconf` no longer open the firewall while they reload the rules, and `restart` shows the errors.
 
 ## 24.9.2 (in testing)

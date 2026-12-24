@@ -1,25 +1,37 @@
 # 🔥🛡️ Firewallo
 
-**Firewallo** is a firewall manager for Debian GNU/Linux based on nftables. Version 24.9.2 is the last one that supports iptables.
+**Firewallo** is a zone-based firewall manager for Debian GNU/Linux, built on nftables, for IPv4 and IPv6.
 This project was originally created in 2003 for personal use and is not intended for production environments.
-Firewallo currently supports IPv4 only — for best practices, it is recommended to disable IPv6 on your system.
-Dual-stack (IPv4/IPv6) support is currently under development.
-The entire core structure has been rewritten to support nftables, following a design similar to the traditional iptables approach (using filter, nat, and mangle tables).
+You assign each network interface to a zone (LAN, WAN, DMZ, VPN) and write the rules for each direction, such as `lan2wan` or `wan2fw`,
+from a menu or by editing plain text files.
+
+> This branch is version **27.1, in development**. The latest release is on the `main` branch.
+> Version 24.9.2 is the last one that supports iptables. See [CHANGELOG.md](CHANGELOG.md) before upgrading.
 
 ---
 
 ## ✅ Supported OS
 
+- Debian 13
 - Debian 12
 
 ---
 
-## 🛠️ Presets and architecture decisions 
-📌 Firewallo currently supports only IPv4 by design. For best practices, it is recommended to disable IPv6 on your system.
-All chains are defined using the ip family instead of inet.
-This decision was made to avoid ambiguous rules: in nftables, if a user writes a generic rule without explicitly specifying ip or ip6, it would apply to both stacks.
-Restricting support to IPv4 ensures clear rule behavior.
-Dual-stack support (inet) may be considered in the future, but for now, IPv4 is the only supported protocol family.
+## 🛠️ Presets and architecture decisions
+📌 One table for both protocols: the filter chains are in `table inet filter`, so the same rules apply to IPv4 and IPv6.
+
+| Rule | Applies to |
+|---|---|
+| `TCPPORT="22"`, or a rule without addresses | IPv4 and IPv6 |
+| with `ip saddr` / `ip daddr` | IPv4 only |
+| with `ip6 saddr` / `ip6 daddr` | IPv6 only |
+
+Remember this when you open a port without an address: it is open on both.
+Set `IPV6="no"` in `firewallo.conf` to block all IPv6.
+Files written for older versions, with `ip filter`, still work. Your own scripts that run `nft ... ip filter` must use `inet filter`.
+
+📌 Not available for IPv6 yet: the wizards and the DPI rules they write accept IPv4 addresses only, so **DPI does not check IPv6 traffic**.
+Firewallo does not turn on IPv6 forwarding: set it yourself if the firewall has to route IPv6.
 
 📌All DNS traffic (tcp/udp port 53) is allowed only to the root servers and to the DNS servers explicitly defined in the configuration file.
 Any other DNS requests to unspecified servers are blocked by default.
@@ -39,6 +51,30 @@ In contrast, subnets defined in DMZRANGE are excluded from masquerading by defau
 A wrong rule is skipped and shown on screen, all the others are loaded.
 stop flushes all rules but keeps NAT rules active.
 reset only flushes the ruleset without reapplying or modifying anything else.
+
+📌saveconf saves the running rules and loads them at boot, before the network is up (`firewallo.service`).
+If the saved rules cannot be loaded, the firewall starts from `/etc/firewallo` instead of staying open.
+**Without saveconf nothing is loaded at boot.**
+
+---
+
+## 📁 Where things are
+
+| Path | Content |
+|---|---|
+| `/etc/firewallo/firewallo.conf` | interfaces, zones, DNS servers, networks |
+| `/etc/firewallo/filter/` | one file for each direction (`lan2wan`, `wan2fw`...) |
+| `/etc/firewallo/nat/`, `mangle/`, `route/` | NAT, mangle and routes |
+| `/etc/firewallo/suricata/` | DPI: Suricata configuration and block rules, used by `firewallo-suricata.service` |
+| `/var/lib/firewallo/rules.nft` | rules saved by `saveconf`, loaded at boot |
+| `/var/log/firewallo/status.log` | output of the last start or stop |
+| `/usr/share/firewallo`, `/usr/libexec/firewallo` | the program: do not edit, upgrades replace it |
+
+You can also start the firewall without the menu:
+
+```bash
+/usr/libexec/firewallo/firewallo.nft start
+```
 
 ---
 
@@ -67,28 +103,18 @@ Execute **Firewallo** from a root shell and select an option from the configurat
 
 ---
 
-## 🛠️ Build
+## 🛠️ Build and test
 
-### Local Build
 ```bash
-git clone -b <main|test> https://github.com/un1x80/firewallo.git
-cd firewallo/usr/share/doc/firewallo/ ; ./build.sh local 
-```
-
-### GIT Build (Test or Main)
-```bash
-wget https://raw.githubusercontent.com/un1x80/firewallo/main/usr/share/doc/firewallo/build.sh
-chmod +x build.sh ; ./build.sh git <main|test>
+git clone -b next https://github.com/un1x80/firewallo.git
+cd firewallo
+tests/run.sh                                  # local tests: no root, the PC firewall is not touched
+usr/share/doc/firewallo/build.sh batch /tmp   # build the .deb in /tmp, no root, no prompts
 ```
 
 ---
 
-## 🧪 Test and upgrade
-
-```bash
-tests/run.sh                                  # local tests: no root, the PC firewall is not touched
-usr/share/doc/firewallo/build.sh batch /tmp   # only build the .deb, no prompts
-```
+## ⬆️ Upgrade
 
 Upgrade keeping your configuration:
 
@@ -96,8 +122,11 @@ Upgrade keeping your configuration:
 apt install -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" ./package.deb
 ```
 
-Install on the test firewall with Semaphore: push to the `test` branch, then run the deploy template
-(`usr/local/firewallo/ansible/firew-install.yml`). Customized files in `/etc/firewallo` are kept.
+Then run `start` and `saveconf` from the menu. Coming from 24.9.x this is required: until then the old rules stay active
+and **IPv6 is not filtered**.
+
+With Ansible or Semaphore use `ansible/firew-install.yml`: it installs the package, starts the firewall and saves the rules.
+If the new rules lock Ansible out, the previous ones come back by themselves. Customized files in `/etc/firewallo` are kept.
 
 ---
 

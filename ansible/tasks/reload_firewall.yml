@@ -1,0 +1,62 @@
+---
+# Avvia Firewallo con rete di sicurezza: se le nuove regole chiudono fuori Ansible,
+# dopo rollback_seconds il server rimette da solo le regole precedenti.
+- name: Salvare le regole attuali
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      umask 077
+      mkdir -p /var/lib/firewallo
+      { echo "flush ruleset"; nft list ruleset; } > /var/lib/firewallo/rollback.rules
+    executable: /bin/bash
+  changed_when: false
+
+- name: Fermare un eventuale ripristino automatico precedente
+  ansible.builtin.command: systemctl stop firewallo-rollback.timer
+  failed_when: false
+  changed_when: false
+
+- name: Programmare il ripristino automatico delle regole
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --collect
+      - --unit=firewallo-rollback
+      - "--on-active={{ rollback_seconds | default(180) }}"
+      - /bin/sh
+      - -c
+      - "nft -f /var/lib/firewallo/rollback.rules"
+  changed_when: true
+
+- name: Avviare Firewallo
+  ansible.builtin.command: /usr/libexec/firewallo/firewallo.nft start
+  register: fw_start
+  changed_when: true
+  failed_when: fw_start.rc != 0 or 'configuration errors' in fw_start.stdout
+
+- name: Verificare che le regole siano caricate
+  ansible.builtin.shell:
+    cmd: |
+      set -eo pipefail
+      nft list chain inet filter INPUT | grep "policy drop"
+      nft list chain inet filter INPUT | grep "jump lan2fw"
+    executable: /bin/bash
+  changed_when: false
+
+- name: Chiudere la connessione SSH per provarne una nuova
+  ansible.builtin.meta: reset_connection
+
+- name: Verificare che SSH risponda ancora
+  ansible.builtin.wait_for_connection:
+    timeout: 60
+
+- name: Tutto bene, annullare il ripristino automatico
+  ansible.builtin.command: systemctl stop firewallo-rollback.timer
+  changed_when: false
+
+# Senza questo al riavvio tornerebbero le regole salvate l'ultima volta
+- name: Salvare le regole per il riavvio
+  ansible.builtin.shell:
+    cmd: . /usr/share/firewallo/lib/firewallo.lib && save_rules
+    executable: /bin/bash
+  changed_when: true

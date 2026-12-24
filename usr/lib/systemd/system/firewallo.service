@@ -1,0 +1,22 @@
+[Unit]
+Description=Firewallo firewall rules
+Documentation=man:firewallo(8)
+# Before the network is up, and after nftables.service: the last ruleset loaded wins
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target
+After=local-fs.target systemd-modules-load.service nftables.service
+RequiresMountsFor=/var/lib/firewallo /usr
+ConditionPathExists=/var/lib/firewallo/rules.nft
+
+# No ExecStop: stopping the service or shutting down must not open the firewall.
+# To open it on purpose use the "stop" menu entry.
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardInput=null
+ExecStart=/usr/libexec/firewallo/firewallo-boot
+ExecReload=/usr/libexec/firewallo/firewallo-boot
+
+[Install]
+WantedBy=sysinit.target

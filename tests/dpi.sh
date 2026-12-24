@@ -8,8 +8,8 @@ H=${1:?uso: tests/dpi.sh host}
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 D=/root/firewallo-dpitest
 ssh -o BatchMode=yes "root@$H" "rm -rf $D; mkdir -p $D" || exit 1
-scp -q "$REPO/usr/local/firewallo/lib/firewallo.lib" "$REPO/usr/local/firewallo/data/dpi_services" \
-    "$REPO/usr/local/firewallo/ansible/postinst/suricata.yaml" "root@$H:$D/" || exit 1
+scp -q "$REPO/usr/share/firewallo/lib/firewallo.lib" "$REPO/usr/share/firewallo/data/dpi_services" \
+    "$REPO/etc/firewallo/suricata/suricata.yaml" "root@$H:$D/" || exit 1
 ssh -o BatchMode=yes "root@$H" "KEEP=$KEEP bash -s" <<'REMOTE'
 D=/root/firewallo-dpitest; P=fwdpi; cd $D || exit 1
 export PATH=$PATH:/usr/sbin:/sbin
@@ -41,28 +41,28 @@ ip netns exec ${P}rt sysctl -qw net.ipv4.ip_forward=1
 DPI_RULES=$D/rules/block.rules DPI_SERVICES=$D/dpi_services DPI_FILE=$D/dpi
 . $D/firewallo.lib > /dev/null 2>&1
 NFT="ip netns exec ${P}rt nft"   #dopo la libreria: carica firewallo.conf dell'host, che ha il suo NFT
-$NFT add table ip filter
-$NFT "add chain ip filter FORWARD { type filter hook forward priority 0; policy drop; }"
-$NFT add chain ip filter lan2wan
-$NFT add chain ip filter dpi
-$NFT add rule ip filter FORWARD ct state established,related counter accept
-$NFT add rule ip filter FORWARD iifname ${P}b oifname ${P}c counter jump lan2wan
-$NFT add rule ip filter lan2wan tcp dport '{ 80, 443 }' counter accept
-$NFT add rule ip filter lan2wan udp dport '{ 53, 443 }' counter accept
+$NFT add table inet filter
+$NFT "add chain inet filter FORWARD { type filter hook forward priority 0; policy drop; }"
+$NFT add chain inet filter lan2wan
+$NFT add chain inet filter dpi
+$NFT add rule inet filter FORWARD ct state established,related counter accept
+$NFT add rule inet filter FORWARD iifname ${P}b oifname ${P}c counter jump lan2wan
+$NFT add rule inet filter lan2wan tcp dport '{ 80, 443 }' counter accept
+$NFT add rule inet filter lan2wan udp dport '{ 53, 443 }' counter accept
 # Regola del wizard di oggi (TCP e UDP, blocco QUIC) verso 10.9.2.2 e regola delle versioni vecchie verso 10.9.2.3
 dpi_rule 10.9.1.0/24 10.9.2.2/32 both any any NUOVA quic > $D/dpi
 dpi_rule 10.9.1.0/24 10.9.2.2/32 tcp any 8443 ZONA_NEGA >> $D/dpi
-echo 'nft "insert rule ip filter FORWARD ip saddr 10.9.1.0/24 ip daddr 10.9.2.3 tcp sport 1-65535 tcp dport 443 counter jump dpi comment \"VECCHIA\""' >> $D/dpi
+echo 'nft "insert rule inet filter FORWARD ip saddr 10.9.1.0/24 ip daddr 10.9.2.3 tcp sport 1-65535 tcp dport 443 counter jump dpi comment \"VECCHIA\""' >> $D/dpi
 ( nft() { $NFT "$@"; }; . $D/dpi ) || ko "caricamento delle regole DPI"
 dpi_chains
 #Solo per la prova: conta i pacchetti verso 8443 che arriverebbero alla coda
-$NFT insert rule ip filter dpi_queue tcp dport 8443 counter comment '"VERSO_8443"'
-queued8443() { $NFT list chain ip filter dpi_queue | grep VERSO_8443 | grep -oE 'packets [0-9]+' | grep -oE '[0-9]+'; }
+$NFT insert rule inet filter dpi_queue tcp dport 8443 counter comment '"VERSO_8443"'
+queued8443() { $NFT list chain inet filter dpi_queue | grep VERSO_8443 | grep -oE 'packets [0-9]+' | grep -oE '[0-9]+'; }
 
 # Suricata del router con suricata.yaml del repository e i blocchi del wizard
 mkdir -p $D/rules $D/log; : > $DPI_RULES
 suricata_block Facebook; suricata_block DNS
-sed -e "s|/etc/suricata/rules|$D/rules|" -e "s|/var/log/suricata/|$D/log/|" -e "/^unix-command:/,/enabled:/ s/enabled: yes/enabled: no/" $D/suricata.yaml > $D/s.yaml
+sed -e "s|/etc/firewallo/suricata|$D/rules|" -e "s|/var/log/firewallo/suricata/|$D/log/|" -e "/^unix-command:/,/enabled:/ s/enabled: yes/enabled: no/" $D/suricata.yaml > $D/s.yaml
 start_suricata() {
     rm -f $D/log/suricata.log
     ip netns exec ${P}rt suricata -q 0 -c $D/s.yaml --pidfile $D/s.pid -D > $D/s.out 2>&1
