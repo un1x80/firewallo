@@ -361,6 +361,11 @@ if [ -f "$Z/ping" ]; then
     check "ping da DMZ a LAN con una regola in dmz2lan: passa" grep -qx 'dmz_lan_aperto si' "$Z/ping"
     check "tutti gli altri ping passano" bash -c "[ \$(grep -cE '(dmz_wan|dmz_fw|wan_fw|lan_wan|lan_dmz|lan_dmz6|lan_fw6|fw_dmz) si' '$Z/ping') = 8 ]"
 fi
+# voce status con il LOGF di una configurazione vecchia: apre il log dell'ultimo avvio, non /etc/firewallo/status.log
+prepare logf; echo "LOGF=\"$W/logf/etc/firewallo/status.log\"" >> "$W/logf/etc/firewallo/firewallo.conf"
+sed -i '$d' "$W/logf/usr/sbin/firewallo"; printf 'less() { echo "APRE $1"; }\nstatus\n' >> "$W/logf/usr/sbin/firewallo"
+( cd "$W/logf" && timeout 20 bash usr/sbin/firewallo < /dev/null > out 2>&1 )
+check "status dal menù con LOGF di prima della 27.1: apre il file giusto" grep -qx "APRE $W/logf/var/log/firewallo/status.log" "$W/logf/out"
 # log_live con un journalctl finto: 30 righe vecchie di lan2fw, poi due nuove di cui una di un'altra catena
 mkdir -p "$W/live"; cat > "$W/live/journalctl" <<'J'
 #!/bin/bash

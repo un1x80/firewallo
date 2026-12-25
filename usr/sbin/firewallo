@@ -23,9 +23,10 @@ DIRCONF="/etc/firewallo"
 DIRBIN="/usr/share/firewallo/bin"
 DIRLIB="/usr/share/firewallo/lib"
 source $DIRCONF/firewallo.conf
-source $DIRLIB/firewallo.lib
 source $DIRLIB/wiz.lib
 source $DIRLIB/filter.lib
+#Per ultima: le altre due rileggono firewallo.conf, e LOGF tornerebbe al percorso di prima della 27.1
+source $DIRLIB/firewallo.lib
 
 EDITOR="nano" #setta qui l'editor vi o nano se è vuoto usa vi
 
