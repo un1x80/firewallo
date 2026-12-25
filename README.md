@@ -124,6 +124,9 @@ firewallo-ctl port add lan2fw tcp 8443
 firewallo-ctl nat dnat ppp0 tcp 443 10.40.40.10 comment "web"
 firewallo-ctl dos set syn-src=50/100 icmp-src=20         # flood limits from the WAN, off by default
 firewallo-ctl dos                                        # limits and dropped packets; before using "dst" limits read man firewallo-ctl
+firewallo-ctl ips update                                 # IPS with Suricata: download the signatures
+firewallo-ctl ips zone wan2dmz lan2wan on                # zones to check, off by default
+firewallo-ctl ips alert                                  # report only; "ips block" also blocks
 firewallo-ctl conf set LANRANGE "10.0.0.0/24 10.1.0.0/24"
 firewallo-ctl apply      # load the rules: without a confirm within 60 seconds the previous ones come back
 firewallo-ctl confirm

@@ -21,6 +21,10 @@ unshare -rn true || { echo "ERRORE: qui non si possono creare reti isolate (unsh
 echo "== Sintassi"
 for f in "$REPO"/usr/libexec/firewallo/* "$REPO"/usr/sbin/firewallo* "$REPO"/build.sh "$REPO"/debian/firewallo.p* \
          "$REPO"/usr/share/firewallo/lib/* "$REPO"/usr/share/firewallo/bin/*/*; do
+    if head -n 1 "$f" 2>/dev/null | grep -q python; then
+        python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$f" 2>"$W/syntax" || { ko "${f#"$REPO"/}"; cat "$W/syntax"; }
+        continue
+    fi
     [ -f "$f" ] && { bash -n "$f" 2>"$W/syntax" || { ko "${f#"$REPO"/}"; cat "$W/syntax"; }; }
 done
 [ $FAILED = 0 ] && ok "script bash"
@@ -726,6 +730,139 @@ check "save con un testo: niente doppione, niente eseguito" bash -c "python3 -I 
 check "comandi sbagliati: rifiutati, file intatti" bash -c "[ \$(wc -l < '$C/no.rc') = 10 ] && ! grep -q '^0' '$C/no.rc' && cmp '$C/prima_no' '$C/dopo_no'"
 check "si tengono solo le ultime" bash -c "[ \$(grep -c 'tar.gz' '$C/file') = 3 ] && [ \$(grep -c info '$C/file') = 3 ]"
 check "versioni non scrivibili: il firewall parte lo stesso" grep -q 'policy drop' "$C/senza_versioni"
+
+# ---------- IPS ----------
+echo "== IPS (Suricata)"
+# Traffico vero in reti isolate: WAN v1, DMZ d1, LAN l1. Suricata è quello vero, le firme sono sei di prova
+prepare ips; C=$W/ips; set_conf ips WANIF v0; set_conf ips DMZIF d0; set_conf ips LANIF l0; set_conf ips VPNIF ""; set_conf ips LANRANGE 10.9.3.0/24; set_conf ips DMZRANGE 10.9.2.0/24
+sed -i '/^unix-command:/,/enabled:/ s/enabled: yes/enabled: no/' "$C/etc/firewallo/suricata/suricata.yaml"
+for z in wan2dmz wan2fw lan2wan dmz2wan; do sed -i 's/^TCPPORT=.*/TCPPORT="80"/' "$C/etc/firewallo/filter/$z"; done
+mkdir -p "$C/bin" "$C/run" "$C/var/lib/firewallo" "$C/var/log/firewallo/suricata"; : > "$C/etc/firewallo/suricata/block.rules"
+# systemctl finto: per Suricata lancia davvero lo script del servizio
+cat > "$C/bin/systemctl" <<A
+#!/bin/bash
+echo "\$*" >> $C/chiamate
+P=$C/run/firewallo-suricata.pid
+su() { [ -s \$P ] && kill -0 \$(cat \$P) 2>/dev/null; }
+giu() { su || return 0; p=\$(cat \$P); kill \$p; for i in {1..100}; do kill -0 \$p 2>/dev/null || break; sleep .1; done; rm -f \$P; }
+case "\$*" in *firewallo-suricata*) ;; *) exit 0 ;; esac
+case "\$1" in
+    is-active) if su; then [ "\$2" = --quiet ] || echo active; else [ "\$2" = --quiet ] || echo inactive; exit 3; fi ;;
+    start|restart) giu; bash $C/usr/libexec/firewallo/firewallo-suricata > $C/suricata.out 2>&1 ;;
+    enable) [ "\$2" != --now ] || su || bash $C/usr/libexec/firewallo/firewallo-suricata > $C/suricata.out 2>&1 ;;
+    disable) giu ;;
+    reload) n=\$(grep -c 'rule reload complete' $C/var/log/firewallo/suricata/suricata.log); kill -USR2 \$(cat \$P)
+        for i in {1..100}; do [ \$(grep -c 'rule reload complete' $C/var/log/firewallo/suricata/suricata.log) -gt \$n ] && break; sleep .1; done ;;
+esac
+A
+# suricata-update finto: scrive firme.rules
+cat > "$C/bin/suricata-update" <<A
+#!/bin/bash
+[ ! -e $C/rete_giu ] || { echo "Error: network down"; exit 1; }
+while [ \$# -gt 0 ]; do [ "\$1" != -o ] || o=\$2; shift; done
+cp $C/firme.rules "\$o/suricata.rules"; echo 'config classification: trojan-activity,A Network Trojan was detected,1' > "\$o/classification.config"
+A
+chmod +x "$C"/bin/*
+f() { echo "alert http $1 any -> $2 any (msg:\"$3\"; flow:established,to_server; http.uri; content:\"$4\"; $6classtype:trojan-activity; sid:$5; rev:1; metadata:$7;)"; }
+{ f '$EXTERNAL_NET' '$HOME_NET' "ET EXPLOIT Grave" /grave 2900001 "" "confidence High, signature_severity Major"
+  f '$EXTERNAL_NET' '$HOME_NET' "ET SCAN Dubbia" /dubbia 2900002 "" "confidence Medium, signature_severity Major"
+  f '$HOME_NET' '$EXTERNAL_NET' "ET MALWARE Uscita" /uscita 2900003 "" "confidence High, signature_severity Critical"
+  f '$EXTERNAL_NET' '$HOME_NET' "ET INFO Notizia" /notizia 2900004 "" "confidence High, signature_severity Informational"
+  f any any "ET INFO Segna" /segna 2900005 "flowbits:set,a.b; " "confidence High, signature_severity Informational"
+  echo "# $(f any any 'ET SPENTA' /grave 2900006 '' 'confidence High, signature_severity Major')"; } > "$C/firme.rules"
+cat > "$C/web.py" <<'P'
+import http.server,sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200); s.send_header("Content-Length","2"); s.end_headers(); s.wfile.write(b"si")
+    def log_message(s,*a): pass
+http.server.ThreadingHTTPServer(("",80),H).serve_forever()
+P
+cat > "$C/chiedi.py" <<'P'
+import http.client,sys
+c=http.client.HTTPConnection(sys.argv[1],80,timeout=1.5)
+try: c.request("GET",sys.argv[2],headers={"Host":sys.argv[3] if len(sys.argv)>3 else "x"}); print(c.getresponse().read().decode())
+except OSError: print("no")
+P
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH"
+ctl() { usr/sbin/firewallo-ctl "$@"; }
+no() { ctl "$@" >> no.out 2>&1; echo "$?" >> no.rc; }
+start() { bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; }
+for z in v d l; do unshare -n sleep 100 & eval "N$z=$!"; done; sleep .4
+sysctl -qw net.ipv4.ip_forward=1; ip link set lo up; n=1
+for z in v d l; do
+    eval "p=\$N$z"; ip link add ${z}0 type veth peer name ${z}1 netns $p; ip addr add 10.9.$n.1/24 dev ${z}0; ip link set ${z}0 up
+    nsenter -t $p -n sh -c "ip link set lo up; ip addr add 10.9.$n.2/24 dev ${z}1; ip link set ${z}1 up; ip route add default via 10.9.$n.1"
+    (cd /; exec nsenter -t $p -n python3 -I "$OLDPWD/web.py") & n=$((n+1))
+done; python3 -I web.py & sleep .7
+da() { local p; eval "p=\$N$1"; nsenter -t $p -n python3 -I chiedi.py "${@:2}"; }
+giro() { # nome: una riga con le risposte, poi il tempo di scrivere eve.json
+    echo "wan2dmz:$(da v 10.9.2.2 /grave$1) wan2fw:$(da v 10.9.1.1 /grave$1) lan2wan:$(da l 10.9.1.2 /uscita$1) dmz2wan:$(da d 10.9.1.2 /uscita$1) dubbia:$(da v 10.9.2.2 /dubbia$1) buona:$(da v 10.9.2.2 /pagina$1)" > "giro_$1"; sleep 1.2
+}
+start; nft list ruleset > spento; ctl --json ips > spento.json
+# il servizio risulta acceso ma Suricata non legge ancora la coda
+# (da utente normale il file del kernel non si legge: se ne usa uno finto)
+sleep 100 & echo $! > run/firewallo-suricata.pid; NFQUEUE_LIST=/dev/null ctl --json ips > carica.json
+echo "    0  12345     0 2 65531     0     0        1  1" > coda; NFQUEUE_LIST=coda ctl --json ips > pronto.json; rm run/firewallo-suricata.pid
+no ips alert; no ips zone lan2boh on; no ips zone fw2fw on; no ips zone wan2dmz forse; no ips ignore 1; no ips unignore 5; no ips pippo; no ips alerts 1y
+touch rete_giu; no ips update; rm rete_giu
+ctl --json ips update > update.json; ctl --json ips alert > alert.json; ctl --json ips zone wan2dmz wan2fw lan2wan on > zone.json
+grep ^IPS_ etc/firewallo/firewallo.conf > scritto; ctl --json ips > attesa.json
+start; nft list ruleset > acceso; ctl --json ips > acceso.json; ctl --json status > status.json; cp -r var/lib/firewallo/ips/active attive
+giro alert; ctl --json ips alerts 1h > alerts.json; ctl ips alerts > alerts.txt
+ctl --json ips block > block.json; giro block; ctl --json ips alerts 1h > alerts2.json
+ctl --json ips ignore 2900001 "prova" > ignore.json; giro ignore; ctl --json ips > ignore2.json; ctl --json ips unignore 2900001 > /dev/null
+ctl ips zone lan2wan off > /dev/null; start; giro zona
+# i siti bloccati dal DPI valgono solo per le reti del DPI, anche se Suricata vede tutto
+ctl ips zone dmz2wan on > /dev/null; ctl dpi add LANSOLA 10.9.3.0/24 0.0.0.0/0 noquic > /dev/null; ctl dpi block Facebook > dpi.out 2>&1; start
+echo "lan:$(da l 10.9.1.2 / www.facebook.com) dmz:$(da d 10.9.1.2 / www.facebook.com) lan_altro:$(da l 10.9.1.2 / example.org)" > siti
+# firme rovinate: restano quelle di prima
+cp firme.rules buone; echo 'alert http any any -> any any (msg:"ROTTA"; parola_sbagliata; sid:2900009;)' >> firme.rules; no ips update; cp buone firme.rules
+grep -c ROTTA var/lib/firewallo/ips/signatures.rules var/lib/firewallo/ips/active/ips.rules > rotta; giro dopo_rotta
+touch -d '2 days ago' var/lib/firewallo/ips/signatures.rules; ctl ips auto; find var/lib/firewallo/ips/signatures.rules -mmin -5 > auto
+cp var/lib/firewallo/ips/active/home home1; ip addr add 10.99.99.99/32 dev v0; ctl ips auto; cp var/lib/firewallo/ips/active/home home2
+# tornare a una versione rimette anche il modo
+v=$(ctl --json version save uno | grep -oE '[0-9]+'); ctl ips off > /dev/null; ctl version restore $v > /dev/null; ctl --json ips > tornata.json
+ctl --json ips off > off.json; start; nft list ruleset > rispento; giro off; echo "lan:$(da l 10.9.1.2 / www.facebook.com) dmz:$(da d 10.9.1.2 / www.facebook.com)" > siti_off
+sed -i 's/^IPS_ZONES=.*/IPS_ZONES="wan2dmz boh"/; s/^IPS_MODE=.*/IPS_MODE="alert"/' etc/firewallo/firewallo.conf; start; cp start.out sbagliato
+systemctl disable --now firewallo-suricata; giro fermo; ctl --json status > fermo.json
+kill $(jobs -p) 2>/dev/null
+A
+if command -v suricata >/dev/null && command -v ip >/dev/null; then
+( cd "$C" && timeout 110 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
+json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not ($2))" "$C/$1"; }
+g() { check "$1" grep -qx "$3" "$C/giro_$2"; }
+check "spento di fabbrica: nessuna regola in più" bash -c "! grep -q 'IPS\|ips_\|0x20000000' '$C/spento'"
+check "spento, poi off: stesse regole" bash -c "diff <(sed -E 's/packets [0-9]+ bytes [0-9]+//' '$C/spento') <(sed -E 's/packets [0-9]+ bytes [0-9]+//' '$C/rispento' | grep -v LANSOLA)"
+check "comandi sbagliati: errore, e senza rete le firme non si perdono" bash -c "[ \"\$(tr -d '\n' < '$C/no.rc')\" = 1222112211 ]"
+check "update: tolte le firme spente" json update.json 'd["ok"] and d["message"].endswith(" 5")'
+check "firme attive: senza quelle informative, contate le affidabili" json attesa.json 'd["signatures"]==3 and d["reliable"]==2'
+check "zone: prima di apply non caricate, dopo sì" bash -c "grep -q '\"loaded\":\[\]' '$C/attesa.json' && grep -q '\"loaded\":\[\"lan2wan\",\"wan2dmz\",\"wan2fw\"\]' '$C/acceso.json'"
+check "firma informativa con flowbits: resta, ma zitta" bash -c "grep -q 'noalert; sid:2900005' '$C/attive/ips.rules' && ! grep -q 2900004 '$C/attive/ips.rules'"
+check "HOME_NET: LAN, DMZ e indirizzi del firewall" grep -qx '10.9.1.1,10.9.2.0/24,10.9.2.1,10.9.3.0/24,10.9.3.1' "$C/home1"
+check "Suricata che carica le firme: activating, non active" json carica.json 'd["state"]=="activating"'
+check "Suricata pronto: active" json pronto.json 'd["state"]=="active"'
+g "alert: passa tutto" alert 'wan2dmz:si wan2fw:si lan2wan:si dmz2wan:si dubbia:si buona:si'
+check "alert: visti gli attacchi nelle zone accese, non in dmz2wan" json alerts.json '{x["sid"]:x["count"] for x in d["alerts"]}=={2900001:2,2900002:1,2900003:1} and all(x["blocked"]==0 for x in d["alerts"])'
+check "alert: segnate quelle che block bloccherebbe" json alerts.json '{x["sid"] for x in d["alerts"] if x["reliable"]}=={2900001,2900003}'
+g "block: ferma solo le firme affidabili, nelle zone accese" block 'wan2dmz:no wan2fw:no lan2wan:no dmz2wan:si dubbia:si buona:si'
+check "block: segnate come bloccate" json alerts2.json 'all((x["blocked"]>0)==x["reliable"] for x in d["alerts"])'
+g "ignore: quella firma non blocca più, le altre sì" ignore 'wan2dmz:si wan2fw:si lan2wan:no dmz2wan:si dubbia:si buona:si'
+g "zona spenta: non più controllata" zona 'wan2dmz:no wan2fw:no lan2wan:si dmz2wan:si dubbia:si buona:si'
+check "siti bloccati dal DPI: solo per le sue reti, non per la DMZ" grep -qx 'lan:no dmz:si lan_altro:si' "$C/siti"
+check "siti bloccati dal DPI: restano con IPS spento" grep -qx 'lan:no dmz:si' "$C/siti_off"
+check "firme rovinate: restano quelle di prima" bash -c "! grep -qv ':0' '$C/rotta'"
+g "firme rovinate: Suricata continua a bloccare" dopo_rotta 'wan2dmz:no wan2fw:no lan2wan:no dmz2wan:no dubbia:si buona:si'
+check "auto: firme vecchie riscaricate" test -s "$C/auto"
+check "auto: indirizzo nuovo del firewall protetto" grep -q '10.99.99.99' "$C/home2"
+check "tornare a una versione rimette il modo" json tornata.json 'd["mode"]=="block"'
+g "off: passa tutto" off 'wan2dmz:si wan2fw:si lan2wan:si dmz2wan:si dubbia:si buona:si'
+check "zona scritta male a mano: saltata e detta" grep -q 'unknown zone boh' "$C/sbagliato"
+g "Suricata fermo: il traffico passa" fermo 'wan2dmz:si wan2fw:si lan2wan:si dmz2wan:si dubbia:si buona:si'
+check "Suricata fermo: detto in status" json fermo.json 'any(m["level"]=="error" and m["text"].startswith("IPS") for m in d["messages"])'
+else
+    echo "  (mancano suricata o ip: salto le prove IPS)"
+fi
 
 # ---------- Controllo di firewallo.conf ----------
 echo "== Controllo di firewallo.conf"

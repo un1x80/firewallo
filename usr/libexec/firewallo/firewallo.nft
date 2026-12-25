@@ -330,6 +330,7 @@ fi
 #La connessione si segna con ct mark: a Suricata vanno andata e risposte, altrimenti non legge il nome del sito.
 #Le regole di filter/dpi scritte dalle versioni precedenti continuano a funzionare.
 dpi_chains
+ips_chains
 if [ "$DEBUG" = "yes" ] ; then 
 $NFT "add rule inet filter stato ct state related,established 									log prefix \"ACCEPT state related-established:\"	counter accept"
 $NFT "add rule inet filter stato ct state related 												log prefix \"ACCEPT state related :\"          	counter accept"

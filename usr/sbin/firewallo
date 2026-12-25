@@ -225,6 +225,7 @@ function show_menu {
     echo "1) Protocol block (Suricata rules)"
     echo "2) Network dpi Filter (traffic sent to Suricata)"
     echo "3) Network dpi rules: list and remove"
+    echo "4) IPS: attacks, by zone"
     echo "q) Exit"
     echo "======================================"
     echo -n "Select an option: "
@@ -263,6 +264,24 @@ function dpi_rules_menu {
     read -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
 }
 
+#IPS: gli stessi comandi di firewallo-ctl
+function ips_menu {
+    local opt zones state
+    PS3="IPS: "
+    select opt in "status" "alerts" "update" "alert" "block" "off" "zones" "exit" ; do
+        case "$opt" in
+            status) firewallo-ctl ips ;;
+            alerts) firewallo-ctl ips alerts 1w | less ;;
+            update|alert|block|off) echo "${IPS_WAIT:-Attendi, può volerci un minuto...}" ; firewallo-ctl ips $opt ;;
+            zones)
+                read -r -p "${IPS_ASK_ZONES:-Zone, separate da spazi (es. wan2dmz lan2wan):} " zones
+                read -r -p "on/off: " state
+                set -f ; firewallo-ctl ips zone $zones "$state" ; set +f ;;
+            exit) break ;;
+        esac
+    done
+}
+
 #function wg_manager_wizard {
 #    $DIRBIN/wiz/wg/wg_manager.sh
 #}
@@ -288,6 +307,10 @@ do
         3)
             banner_show #Visualizza il banner
             dpi_rules_menu
+            ;;
+        4)
+            banner_show #Visualizza il banner
+            ips_menu
             ;;
         q)
             echo "Exit"
@@ -495,6 +518,7 @@ echo "EDITOR: $EDITOR --- MENU MAIN ---"
 save_status
 check_conf
 dpi_status
+ips_status
 
 #Opzioni del menu
 MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions exit"

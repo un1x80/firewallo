@@ -52,6 +52,19 @@ usage: firewallo-ctl [--json] <command>
   dpi del <name>
   dpi <block|unblock> <service>
                   effective at once, the other changes need apply
+  ips             intrusion prevention with Suricata: mode, zones, signatures
+  ips update      download the signatures (Emerging Threats Open); then once a day by itself
+  ips alert       report attacks, block nothing
+  ips block       block the reliable signatures, report the others
+  ips off
+  ips zone <zone> ... <on|off>
+                  connections to check, by the zone that opens them, e.g. ips zone wan2dmz lan2wan on
+  ips alerts [1h|1d|1w]
+                  attacks seen: X blocked, ! would be blocked by ips block
+  ips ignore <sid> [text]
+  ips unignore <sid>
+                  signatures that give false alarms
+                  the zones, and turning the ips on or off, need apply; the rest is effective at once
   dos             limits against floods from the WAN, and what they dropped since the last apply
   dos set <syn|udp|tcp|icmp|ip>-<src|dst>=<packets per second>[/<burst>] ...
                   limit for each source (src) or destination (dst) address, e.g. dos set syn-src=50/100
@@ -107,13 +120,13 @@ if [ "$JSON" != yes ] ; then
 	color_text "blue" "firewallo $VERS"
 	if fw_running ; then color_text "green" "${CTL_RUNNING:-Firewall attivo.}" ; else color_text "red" "${CTL_STOPPED:-Firewall fermo: tutto aperto.}" ; fi
 	[ "$pending" = null ] || color_text "yellow" "${CTL_PENDING:-Regole in prova, senza conferma (firewallo-ctl confirm) tornano quelle di prima. Secondi rimasti:} $pending"
-	save_status ; check_conf ; dpi_status
+	save_status ; check_conf ; dpi_status ; ips_status
 	return 0
 fi
 color_text () { printf '%s\t%s\n' "$1" "$2" ; }
 out=$(save_status) && saved=false	#save_status torna 0 se c'è qualcosa da salvare
 fw_running || saved=null
-out=$(printf '%s\n' "$out" ; check_conf ; dpi_status)
+out=$(printf '%s\n' "$out" ; check_conf ; dpi_status ; ips_status)
 printf '{"ok":true,"version":%s,"running":%s,"saved":%s,"ipv6":%s,"pending":%s,"messages":[' "$(json_str "$VERS")" \
 	"$(json_bool fw_running)" "$saved" "$(json_bool [ "$IPV6" != no ])" "$pending"
 while IFS=$'\t' read -r color text ; do
@@ -482,6 +495,112 @@ rm -f "$val"
 done_ok "dos:$text. ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
 }
 
+# ---------- ips ----------
+do_ips () {
+local what=$1 z s sep="" zones text n=0 b=0 state mem=null since old_mode=$IPS_MODE FILE="$DIRCONF/firewallo.conf"
+case "$what:$#" in
+	:0|update:1|auto:1|alert:1|block:1|off:1|alerts:[12]|ignore:[23]|unignore:2) ;;
+	zone:*) [ $# -ge 3 ] || fail 2 "usage: firewallo-ctl ips zone <zone> ... <on|off>" ;;
+	*) fail 2 "usage: firewallo-ctl ips [update | alert | block | off | zone <zone> ... <on|off> | alerts [1h|1d|1w] | ignore <sid> [text] | unignore <sid>]" ;;
+esac
+case "$what" in
+"")
+	[ ! -s "$IPS_DIR/active/count" ] || read -r n b < "$IPS_DIR/active/count"
+	state=$(suricata_state)
+	[ ! -r /run/firewallo-suricata.pid ] || mem=$(awk '/^VmRSS:/ {print int($2/1024)}' "/proc/$(cat /run/firewallo-suricata.pid)/status" 2>/dev/null) ; mem=${mem:-null}
+	since=$(stat -c %Y "$IPS_RULES" 2>/dev/null) ; [ -s "$IPS_RULES" ] || since=null
+	zones=$(ips_loaded)
+	if [ "$JSON" = yes ] ; then
+		printf '{"ok":true,"installed":%s,"mode":"%s","state":"%s","memory":%s,"updated":%s,"signatures":%s,"reliable":%s,"zones":%s,"loaded":%s,"ignored":[' \
+			"$(json_bool ips_installed)" "$(ips_on && echo "$IPS_MODE" || echo off)" "$state" "$mem" "$since" "$n" "$b" "$(json_words "$IPS_ZONES")" "$(json_words "$(ips_on && echo $zones)")"
+		while read -r s text ; do
+			[[ "$s" =~ ^[0-9]+$ ]] || continue
+			printf '%s{"sid":%s,"text":%s}' "$sep" "$s" "$(json_str "$text")" ; sep=,
+		done < <(cat "$IPS_IGNORE" 2>/dev/null)
+		echo ']}' ; return 0
+	fi
+	color_text "blue" "IPS: $(ips_on && echo "$IPS_MODE" || echo off)"
+	echo "${CTL_IPS_ZONES:-Zone:} ${IPS_ZONES:--}"
+	#Quello che c'è davvero in nft: può essere diverso dal file finché non si fa apply
+	z=$(ips_on && tr ' ' '\n' <<< "$IPS_ZONES" | grep . | sort -u)
+	[ "$z" = "$zones" ] || color_text "yellow" "${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
+	[ "$since" = null ] || echo "${CTL_IPS_SIGNATURES:-Firme attive:} $n, ${CTL_IPS_RELIABLE:-affidabili:} $b ($(date -d "@$since" '+%d/%m/%Y %H:%M'))"
+	[ "$mem" = null ] || echo "Suricata: $mem MB"
+	[ ! -s "$IPS_IGNORE" ] || { echo "${CTL_IPS_IGNORED:-Firme ignorate:}" ; cat "$IPS_IGNORE" ; }
+	ips_status ;;
+update)
+	ips_need ; ips_update || exit 1
+	done_ok "${CTL_IPS_UPDATED:-Firme aggiornate:} $(grep -cE '^(alert|drop) ' "$IPS_RULES")" ;;
+auto) #dal timer
+	ips_on && ips_installed || return 0
+	if [ "$(find "$IPS_RULES" -mmin -1380 2>/dev/null)" = "" ] && [ "$(find "$IPS_DIR/last-try" -mmin -60 2>/dev/null)" = "" ] ; then
+		touch "$IPS_DIR/last-try" ; ips_update || exit 1
+	elif [ "$(ips_home) $IPS_MODE" != "$(cat "$IPS_DIR/active/home" "$IPS_DIR/active/mode" 2>/dev/null | paste -sd" ")" ] ; then
+		lock ; s=$(suricata_apply ips 2>&1 9>&-) || fail 1 "$(plain <<< "$s")"
+	fi ;;
+alert|block|off)
+	if [ "$what" = off ] ; then what="" ; else
+		ips_need ; [ -s "$IPS_RULES" ] || fail 1 "${IPS_NO_RULES:-IPS: mancano le firme: firewallo-ctl ips update}"
+	fi
+	lock ; ips_conf IPS_MODE "$what"
+	s=$(ips_sync 2>&1 9>&-) || { ips_conf IPS_MODE "$old_mode" ; fail 1 "$(plain <<< "$s")" ; }
+	text="IPS: ${what:-off}."
+	[ "$what" = "" ] || [ "$IPS_ZONES" != "" ] || text="$text ${CTL_IPS_NO_ZONES:-Nessuna zona accesa: firewallo-ctl ips zone wan2dmz lan2wan on.}"
+	[ "$(ips_on && tr ' ' '\n' <<< "$IPS_ZONES" | grep . | sort -u)" = "$(ips_loaded)" ] || text="$text ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
+	done_ok "$text" ;;
+zone)
+	shift ; state=${!#} ; set -- "${@:1:$#-1}"
+	[[ "$state" =~ ^(on|off)$ ]] || fail 2 "usage: firewallo-ctl ips zone <zone> ... <on|off>"
+	for z in "$@" ; do ips_zone_ok "$z" || fail 2 "wrong zone '$z' (example: wan2dmz)" ; done
+	lock ; zones=" $IPS_ZONES "
+	for z in "$@" ; do
+		zones=${zones// $z / }
+		[ "$state" = off ] || zones="$zones$z "
+	done
+	zones=$(echo $zones) ; ips_conf IPS_ZONES "$zones"
+	text="IPS: ${zones:--}."
+	[[ " $* " != *" lan2fw "* ]] || [ "$state" = off ] || text="$text ${CTL_IPS_LAN2FW:-Attenzione: con lan2fw un falso allarme può chiuderti fuori dal firewall.}"
+	done_ok "$text ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}" ;;
+alerts)
+	case "${2:-1d}" in 1h) since=3600 ;; 1d) since=86400 ;; 1w) since=604800 ;; *) fail 2 "ips alerts [1h|1d|1w]" ;; esac
+	command -v python3 > /dev/null || fail 1 "python3 is not installed"
+	"$IPS_TOOL" alerts --eve /var/log/firewallo/suricata/eve.json --rules "$IPS_RULES" --since $since $([ "$JSON" != yes ] || echo --json) || fail 1 "cannot read the alerts" ;;
+ignore|unignore)
+	[[ "$2" =~ ^[1-9][0-9]{0,9}$ ]] || fail 2 "wrong signature number '$2'"
+	[ ${#3} -le 200 ] && [[ "$3" != *[$'\001'-$'\037']* ]] || fail 2 "text: one line, up to 200 characters"
+	ips_need ; lock ; s=$(cat "$IPS_IGNORE" 2>/dev/null) ; z=$(grep -vE "^$2( |\$)" <<< "$s")
+	if [ "$what" = ignore ] ; then
+		text=$(grep -E "^(alert|drop) .*sid: ?$2;" "$IPS_RULES" 2>/dev/null | head -1 | sed -E 's/.*msg:"([^"]*)".*/\1/')
+		[ "$text" != "" ] || fail 1 "there is no signature $2"
+		z="$z${z:+$'\n'}$2 $text${3:+ - $3}"
+	else
+		[ "$z" != "$s" ] || fail 1 "signature $2 is not ignored"
+	fi
+	ips_write_ignore "$z" || fail 1 "cannot write $IPS_IGNORE"
+	if ips_on && ! text=$(suricata_apply ips 2>&1 9>&-) ; then ips_write_ignore "$s" ; fail 1 "$(plain <<< "$text")" ; fi
+	done_ok "IPS: $what $2" ;;
+esac
+}
+ips_installed () { command -v suricata > /dev/null && command -v suricata-update > /dev/null && command -v python3 > /dev/null ; }
+ips_need () { ips_installed || fail 1 "the IPS needs suricata and suricata-update: apt install suricata suricata-update" ; }
+ips_conf () { # IPS_MODE|IPS_ZONES valore
+local new
+new=$(conf_put "$1" "$2" "$FILE") || fail 1 "$1 is written in a way I do not know in $FILE, edit the file"
+printf '%s\n' "$new" | replace_file firewallo.conf || fail 1 "cannot change $1 in $FILE"
+printf -v "$1" '%s' "$2"
+}
+ips_write_ignore () { if [ "$1" = "" ] ; then rm -f "$IPS_IGNORE" ; else printf '%s\n' "$1" > "$IPS_IGNORE.firewallo-ctl" && mv "$IPS_IGNORE.firewallo-ctl" "$IPS_IGNORE" ; fi ; }
+#Firme nuove: se Suricata non le accetta tornano quelle di prima
+ips_update () {
+local s
+lock
+s=$(ips_download 2>&1 9>&-) || fail 1 "cannot download the signatures: $(plain <<< "$s")"
+ips_on || return 0
+s=$(suricata_apply ips 2>&1 9>&-) && return 0
+[ ! -s "$IPS_RULES.bck" ] || mv "$IPS_RULES.bck" "$IPS_RULES"
+fail 1 "$(plain <<< "$s")"
+}
+
 # ---------- port ----------
 do_port () {
 local zone=$2 key p list="" found=no FILE PORT
@@ -793,6 +912,8 @@ case "$what" in
 		version_unpack "$VERSIONS/$2.tar.gz" "$tmp/old" || fail 1 "cannot unpack version $2, nothing was changed"
 		#Anche i file mai caricati restano fra le versioni
 		before=$(version_add "${CTL_VERSION_BEFORE:-prima di tornare alla versione} $2") || fail 1 "cannot save the current files, nothing was changed"
+		[ ! -f "$tmp/old/suricata/ips-ignore" ] || cmp -s "$tmp/old/suricata/ips-ignore" "$IPS_IGNORE" || sur=yes
+		text=$IPS_MODE
 		[ ! -f "$tmp/old/suricata/block.rules" ] || cmp -s "$tmp/old/suricata/block.rules" "$DPI_RULES" || sur=yes
 		[ $sur = no ] || [ ! -e "$DPI_RULES" ] || cp -p "$DPI_RULES" "$DPI_RULES.bck" || fail 1 "cannot write $DPI_RULES.bck, nothing was changed"
 		#Un file per volta, seguendo i link. I file nati dopo quella versione restano
@@ -802,6 +923,12 @@ case "$what" in
 			mkdir -p "$(dirname "$dst")" && cp --preserve=mode "$tmp/old/$f" "$dst.firewallo-ctl" && mv "$dst.firewallo-ctl" "$dst" ||
 				{ rm -f "$dst.firewallo-ctl" ; fail 1 "cannot write $dst, some files may be already changed: the previous ones are in version $before" ; }
 		done < <(cd "$tmp/old" && find . -type f -printf '%P\n')
+		#Anche il modo dell'IPS vale subito, le zone con apply
+		IPS_MODE="" ; IPS_ZONES="" ; source "$DIRCONF/firewallo.conf"
+		if [ "$text" != "$IPS_MODE" ] ; then
+			sur=no ; ! ips_on || ips_installed || fail 1 "files restored, but the IPS needs suricata and suricata-update"
+			text=$(ips_sync 2>&1 9>&-) || fail 1 "files restored, but the IPS did not start: $(plain <<< "$text")"
+		fi
 		#I siti bloccati valgono subito, come con dpi block
 		if [ $sur = yes ] && command -v suricata > /dev/null && systemctl is-active --quiet $DPI_SERVICE ; then
 			text=$(suricata_apply 2>&1 9>&-) || fail 1 "files restored except the Suricata block rules: $(plain <<< "$text")"
@@ -911,7 +1038,7 @@ for a in "$@" ; do
 done
 CMD=${ARGS[0]}
 case "$CMD:${#ARGS[@]}" in
-	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|dos:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
+	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|dos:*|ips:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
 	:*) usage >&2 ; exit 2 ;;
 	status:*|list:*|apply:*|confirm:*|rollback:*|save:*|stop:*|reset:*|ruleset:*|last-start:*|logs:*|export:*) fail 2 "too many arguments for $CMD" ;;
 	*) fail 2 "unknown command '$CMD'" ;;

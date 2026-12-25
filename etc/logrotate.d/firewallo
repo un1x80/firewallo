@@ -1,5 +1,6 @@
 /var/log/firewallo/suricata/*.log /var/log/firewallo/suricata/*.json {
 	weekly
+	maxsize 200M
 	rotate 14
 	missingok
 	notifempty

@@ -9,10 +9,11 @@ execute_after_dh_install:
 	echo 'VERS="$(DEB_VERSION)"' > debian/firewallo/usr/share/firewallo/lib/version
 
 override_dh_auto_test:
-	set -e; for f in usr/sbin/* usr/libexec/firewallo/* usr/share/firewallo/lib/* $$(find usr/share/firewallo/bin -type f); do bash -n $$f; done
+	set -e; for f in usr/sbin/* usr/libexec/firewallo/* usr/share/firewallo/lib/* $$(find usr/share/firewallo/bin -type f); do head -n 1 $$f | grep -q python || bash -n $$f; done
 
 # Not enabled at install: with the example interfaces it would lock the user out. saveconf enables it.
 # Never stopped or restarted by an upgrade: the running rules stay in place.
 override_dh_installsystemd:
 	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade firewallo.service
 	dh_installsystemd --no-enable firewallo-suricata.service
+	dh_installsystemd --no-enable --no-start firewallo-ips.timer firewallo-ips.service
