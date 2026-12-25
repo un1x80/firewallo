@@ -32,6 +32,11 @@ The release notes on GitHub are taken from here.
 - New command `firewallo-ctl` for scripts, without the menu: it does everything the menu
   does (rules, ports, NAT, DPI, configuration files, logs, backup), with `--json`. After `apply` the previous rules come back by themselves unless
   you `confirm` within 60 seconds. See `man firewallo-ctl`.
+- **Versions of the configuration.** `start` and `firewallo-ctl confirm` keep a copy of `/etc/firewallo` when the files changed
+  (the last 100, in `/var/lib/firewallo/versions`). `firewallo-ctl version`, or `versions` in the menu, lists them, shows what
+  changed and puts one back.
+- Zone chains without rules are no longer created, nor the jumps to them: the traffic is handled as before and the ruleset is
+  shorter. A chain named in one of your own rules stays. **Your own scripts that add rules to a running empty chain must create it first.**
 - Ansible playbooks use `firewallo-ctl`: `filter_parser.sh` is gone. Add Rule takes the same fields, and IPv6 addresses too.
 - The package is built with debhelper (`debian/`) and has a manual page: `man firewallo`. `build.sh` now takes only the
   output directory. The version is set in `debian/changelog`.

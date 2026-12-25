@@ -415,6 +415,9 @@ restore_conf() {
         return 1
     fi
 
+    # La configurazione di adesso resta fra le versioni
+    version_add "${VERSIONS_BEFORE_RESTORE:-prima di restore_conf}" > /dev/null
+
     # Estrae il backup sovrascrivendo /etc/firewallo (nel tar i percorsi iniziano con etc/firewallo)
     tar -xzf "$file_selezionato" -C /
 
@@ -431,6 +434,59 @@ restore_conf() {
     fi
 }
 
+#Versioni della configurazione: elenco, file, differenze, ritorno a una versione
+versions () {
+    local n v prima scelta f conferma PS3 file=()
+    color_text "blue" "${VERSIONS_HEADER:-   N  DATA              FILE CAMBIATI (TESTO)}"
+    firewallo-ctl version
+    read -r -p "${VERSIONS_SELECT:-Numero della versione da vedere, INVIO per uscire: }" n
+    [ "$n" != "" ] || return 0
+    if ! firewallo-ctl version show "$n" > /dev/null ; then
+        echo "PRESS ENTER" ; read -r f ; return 1
+    fi
+    while true ; do
+        echo
+        color_text "blue" "${CTL_VERSION:-Versione} $n"
+        echo "1) ${VERSIONS_OPT_CHANGED:-Cosa è cambiato in questa versione}"
+        echo "2) ${VERSIONS_OPT_NOW:-Differenze con i file di adesso}"
+        echo "3) ${VERSIONS_OPT_FILES:-Vedere i file}"
+        echo "4) ${VERSIONS_OPT_RESTORE:-Rimettere i file di questa versione}"
+        echo "0) ${VERSIONS_OPT_BACK:-Tornare al menù}"
+        read -r -p "#? " scelta || return 0
+        case "$scelta" in
+            1)  #Confronto con la versione di prima
+                prima=""
+                for v in $(version_list) ; do [ "$v" -ge "$n" ] || prima=$v ; done
+                if [ "$prima" = "" ] ; then
+                    echo "${VERSIONS_FIRST:-È la prima versione: nessun confronto possibile.}"
+                else
+                    versions_less "${VERSIONS_SAME:-Nessuna differenza.}" diff "$prima" "$n"
+                fi ;;
+            2)  versions_less "${VERSIONS_SAME:-Nessuna differenza.}" diff "$n" ;;
+            3)  mapfile -t file < <(firewallo-ctl version show "$n")
+                PS3="${VERSIONS_FILE_PS3:-Numero del file, 0 per tornare indietro: }"
+                select f in "${file[@]}" ; do
+                    [ "$REPLY" != 0 ] || break
+                    [ "$f" = "" ] || versions_less "${VERSIONS_EMPTY:-File vuoto.}" show "$n" "$f"
+                done ;;
+            4)  read -r -p "${VERSIONS_CONFIRM:-Rimettere i file di questa versione? [s/N] }" conferma
+                case "$conferma" in
+                    [sSyY]*) firewallo-ctl version restore "$n" && echo "${VERSIONS_USE_START:-Dal menù: start per attivarli, poi saveconf.}"
+                        echo "PRESS ENTER" ; read -r f ; return 0 ;;
+                    *) echo "$RESTORE_ABORT" ;;
+                esac ;;
+            0|"") return 0 ;;
+        esac
+    done
+}
+#Mostra l'uscita di firewallo-ctl version, o il messaggio $1 se è vuota: less su niente sembra un guasto
+versions_less () {
+    local testo vuoto=$1
+    shift
+    testo=$(firewallo-ctl version "$@") || return 1
+    if [ "$testo" = "" ] ; then echo "$vuoto" ; else less <<< "$testo" ; fi
+}
+
 #Funzione principale
 main () {
 banner_show 
@@ -440,7 +496,7 @@ check_conf
 dpi_status
 
 #Opzioni del menu
-MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf exit"
+MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions exit"
 select opt in $MENU ; do 
 	if [ "$opt" = "networking" ] ; then
 		networking ;  main
@@ -478,6 +534,8 @@ select opt in $MENU ; do
 		export_conf ; main 
     elif [ "$opt" = "restore_conf" ] ; then
 		restore_conf ; main 
+    elif [ "$opt" = "versions" ] ; then
+		versions ; main
 	elif [ "$opt" = "exit" ] ; then
         if save_status > /dev/null ; then #Avviso prima di uscire se c'è da salvare
             read -r -p "${SAVE_EXIT_CONFIRM:-Modifiche non salvate: uscire lo stesso? [s/N] }" ANS

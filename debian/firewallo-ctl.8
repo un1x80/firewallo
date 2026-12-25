@@ -118,6 +118,38 @@ change at the next boot
 .BR import " \fIfile\fR"
 back up and restore
 .I /etc/firewallo
+.SS Versions
+A version is a copy of
+.IR /etc/firewallo .
+.B confirm
+and the start menu entry make one when the files changed; the last 100 are kept in
+.IR /var/lib/firewallo/versions .
+.TP
+.B version
+list the versions, with the files changed in each one, and the files changed since the last
+.TP
+.BR "version save" " [\fItext\fR]"
+make a version now. If nothing changed the text goes to the last one
+.TP
+.BR "version show" " \fIn\fR [\fIfile\fR]"
+files of version
+.IR n ,
+or the content of one, for example filter/lan2wan
+.TP
+.BR "version diff" " \fIn\fR [\fIm\fR]"
+what changed from version
+.I n
+to the current files, or to version
+.I m
+.TP
+.BR "version restore" " \fIn\fR"
+put back the files of version
+.IR n .
+The current ones are kept as a version first, and files created after version
+.I n
+stay. The rules change with
+.BR apply ,
+the services blocked by Suricata at once
 .SS Running rules
 .TP
 .BR apply " [\fIseconds\fR]"

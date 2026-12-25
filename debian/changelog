@@ -1,4 +1,4 @@
-firewallo (27.1~test6) UNRELEASED; urgency=medium
+firewallo (27.1~test8) UNRELEASED; urgency=medium
 
   * Development version, see CHANGELOG.md for the full list of changes.
   * nftables only: iptables is no longer supported.

@@ -93,6 +93,59 @@ APPLY_DIR="/run/firewallo"
 APPLY_PREV="$APPLY_DIR/previous.nft"
 apply_pending () { [ -s "$APPLY_PREV" ] ; }
 
+#Versioni della configurazione: una copia di /etc/firewallo ogni volta che si caricano file cambiati, le ultime 100.
+#N.tar.gz contiene i file; N.info la data, i file cambiati, il testo e dalla quarta riga l'md5 di ogni file
+VERSIONS="/var/lib/firewallo/versions"
+VERSIONS_MAX=100
+#File provvisori e copie, non sono configurazione
+VERSIONS_SKIP="*.firewallo-ctl *.bck *.dpkg-* *.swp *~"
+
+#Copia i file di adesso in $1.tar.gz e scrive i loro md5 in $1.md5
+version_take () (
+umask 077 ; set -f -o pipefail
+root=${DIRCONF%/*/*} ; no_tar=() ; no_find=()
+for p in $VERSIONS_SKIP ; do no_tar+=("--exclude=$p") ; no_find+=(! -name "$p") ; done
+tar -C "$root/" -chzf "$1.tar.gz" "${no_tar[@]}" etc/firewallo &&
+cd "$DIRCONF" && find -L . -type f "${no_find[@]}" -printf '%P\0' | LC_ALL=C sort -z | xargs -0 md5sum > "$1.md5"
+)
+#Numeri delle versioni, dalla più vecchia
+version_list () {
+ls "$VERSIONS" 2>/dev/null | sed -nE 's/^([0-9]+)\.tar\.gz$/\1/p' | sort -n
+}
+#File diversi fra la versione $1 e gli md5 in $2
+version_changed () {
+LC_ALL=C comm -3 <(tail -n +4 "$VERSIONS/$1.info" | LC_ALL=C sort) <(LC_ALL=C sort "$2") | tr -d '\t' | cut -c 35- | LC_ALL=C sort -u
+}
+#Mette fra le versioni quello che ha preparato version_take e scrive il numero. Se è uguale all'ultima non ne fa un'altra.
+#uso: version_keep file testo [yes: il testo vale anche per l'ultima versione, se è uguale]
+version_keep () (
+umask 077
+text=$(tr -d '\001-\037' <<< "$2")
+mkdir -p -m 700 "$VERSIONS" && exec 8> "$VERSIONS/.lock" && flock -w 10 8 || exit 1
+last=$(version_list | tail -n 1) ; changed=""
+if [ "$last" != "" ] ; then
+	changed=$(version_changed "$last" "$1.md5" | tr '\n' ' ')
+	if [ "$changed" = "" ] ; then
+		if [ "$3" = yes ] && [ "$text" != "" ] ; then
+			{ sed -n 1,2p "$VERSIONS/$last.info" ; echo "$text" ; tail -n +4 "$VERSIONS/$last.info" ; } > "$VERSIONS/new" &&
+			mv "$VERSIONS/new" "$VERSIONS/$last.info" || exit 1
+		fi
+		echo "$last" ; exit 0
+	fi
+fi
+n=$((last + 1))
+{ date +%s ; echo "${changed% }" ; echo "$text" ; cat "$1.md5" ; } > "$VERSIONS/$n.info" &&
+cp "$1.tar.gz" "$VERSIONS/new" && mv "$VERSIONS/new" "$VERSIONS/$n.tar.gz" || { rm -f "$VERSIONS/new" "$VERSIONS/$n.info" ; exit 1 ; }
+version_list | head -n -$VERSIONS_MAX | while read -r old ; do rm -f "$VERSIONS/$old.tar.gz" "$VERSIONS/$old.info" ; done
+echo $n
+)
+#Versione con i file di adesso. uso: version_add [testo] [yes]
+version_add () (
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+version_take "$tmp/v" && version_keep "$tmp/v" "$1" "$2"
+)
+
 #Esito dell'ultimo start/stop. Le versioni fino alla 24.9.2 lo scrivevano in /etc/firewallo
 if [ "$LOGF" = "" ] || [ "$LOGF" = "/etc/firewallo/status.log" ] ; then
 	LOGF="/var/log/firewallo/status.log"

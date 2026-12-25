@@ -52,6 +52,8 @@ A wrong rule is skipped and shown on screen, all the others are loaded.
 stop flushes all rules but keeps NAT rules active.
 reset only flushes the ruleset without reapplying or modifying anything else.
 
+📌Zone chains without rules (such as `lan2lan` if its file is empty) are not created: that traffic is dropped by the default policy as before.
+
 📌saveconf saves the running rules and loads them at boot, before the network is up (`firewallo.service`).
 If the saved rules cannot be loaded, the firewall starts from `/etc/firewallo` instead of staying open.
 **Without saveconf nothing is loaded at boot.**
@@ -67,6 +69,7 @@ If the saved rules cannot be loaded, the firewall starts from `/etc/firewallo` i
 | `/etc/firewallo/nat/`, `mangle/`, `route/` | NAT, mangle and routes |
 | `/etc/firewallo/suricata/` | DPI: Suricata configuration and block rules, used by `firewallo-suricata.service` |
 | `/var/lib/firewallo/rules.nft` | rules saved by `saveconf`, loaded at boot |
+| `/var/lib/firewallo/versions/` | the last 100 versions of `/etc/firewallo` |
 | `/var/log/firewallo/status.log` | output of the last start or stop |
 | `/usr/share/firewallo`, `/usr/libexec/firewallo` | the program: do not edit, upgrades replace it |
 
@@ -121,6 +124,10 @@ firewallo-ctl conf set LANRANGE "10.0.0.0/24 10.1.0.0/24"
 firewallo-ctl apply      # load the rules: without a confirm within 60 seconds the previous ones come back
 firewallo-ctl confirm
 firewallo-ctl save       # load them at boot too
+firewallo-ctl version             # every confirm or start with changed files makes a version
+firewallo-ctl version show 7 filter/lan2wan   # a file as it was in version 7
+firewallo-ctl version diff 7      # what changed since version 7
+firewallo-ctl version restore 7   # put its files back, then apply
 ```
 
 All the options are in `man firewallo-ctl`.

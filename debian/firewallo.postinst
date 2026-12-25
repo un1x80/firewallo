@@ -68,6 +68,11 @@ fi
 
 #DEBHELPER#
 
+# La configurazione di adesso è una versione a cui si può tornare (firewallo-ctl version)
+if [ "$1" = "configure" ] && [ "$R" = "" ]; then
+  bash -c '. /usr/share/firewallo/lib/firewallo.lib && version_add "$1"' _ "package${2:+, upgrade from $2}" >/dev/null 2>&1 || true
+fi
+
 # Vuota solo adesso: i file li toglie rm_conffile qui sopra. rmdir non tocca quelle con dentro file dell'utente
 if [ "$1" = "configure" ]; then
   rmdir "$R/etc/firewallo/lang" 2>/dev/null || true

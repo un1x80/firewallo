@@ -182,7 +182,31 @@ while ! command /usr/sbin/nft -c -f $FILEREGOLE 2> /dev/null ; do
 	mv $FILEREGOLE.ok $FILEREGOLE
 	BUONE=$((ERRATA - 1))
 done
+togli_catene_vuote
 command /usr/sbin/nft -f $FILEREGOLE
+}
+
+#Toglie le catene senza regole e i salti che ci portano: un pacchetto ci entrerebbe e tornerebbe indietro uguale.
+#Una catena nominata in qualsiasi altra riga (per esempio un jump scritto a mano) resta.
+togli_catene_vuote () {
+awk -v catene="$CHAINS" '
+BEGIN { n = split(catene, c, /[ \t\n]+/) ; for (i = 1 ; i <= n ; i++) zona[c[i]] = 1 }
+{
+	nome = ""
+	if ($0 ~ /^add chain inet filter [a-z0-9_]+$/ ||
+	    $0 ~ /^add rule inet filter (INPUT|FORWARD|OUTPUT)[ \t]+(iifname [^ \t]+[ \t]+)?(oifname [^ \t]+[ \t]+)?counter jump[ \t]+[a-z0-9_]+$/) nome = $NF
+}
+#Primo giro: segno i nomi usati dalle altre righe
+NR == FNR { if (nome == "") { n = split($0, p, /[^A-Za-z0-9_]+/) ; for (i = 1 ; i <= n ; i++) usata[p[i]] = 1 } ; next }
+#Secondo giro: scrivo tutto tranne le catene mai nominate
+!(nome in zona) || (nome in usata)
+' $FILEREGOLE $FILEREGOLE > $FILEREGOLE.ok
+#Se qualcosa non torna si caricano le regole con tutte le catene, come prima
+if [ -s $FILEREGOLE.ok ] && command /usr/sbin/nft -c -f $FILEREGOLE.ok 2> /dev/null ; then
+	mv $FILEREGOLE.ok $FILEREGOLE
+else
+	rm -f $FILEREGOLE.ok
+fi
 }
 
 echo "Flushing policies and setting up new policies for chains...... "
@@ -525,6 +549,8 @@ case "$1" in
 	wait $! #aspetto che tee abbia finito di scrivere gli errori
 	if [ "$ESITO" = "0" ] ; then
 	printf "... ok $(green_check_mark)\n"
+		#Con "firewallo-ctl apply" la versione nasce al confirm
+		[ "$FIREWALLO_APPLY" = yes ] || version_add > /dev/null 2>&1
 		#Controlla se ci sono errori nonostante lo start
 		CHECK=$(cat $ERRORI)
 		if [ "$CHECK" != "" ] ; then

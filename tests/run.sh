@@ -131,6 +131,27 @@ A
 done
 set_conf ipv6no IPV6 no
 load ipv6 nft & load ipv6no nft &
+# vuote: le stesse regole con e senza togli_catene_vuote; dalle prime si tolgono a mano le catene vuote
+prepare vuote
+printf '\nnft add rule inet filter lan2lan sbagliata\n' >> "$W/vuote/etc/firewallo/filter/lan2lan"
+printf '\nnft add rule inet filter lan2wan tcp dport 7777 jump wan2dmz\n' >> "$W/vuote/etc/firewallo/filter/lan2wan"
+cat > "$W/vuote/after.sh" <<'A'
+cp rules senza
+sed 's/^togli_catene_vuote$/:/' usr/libexec/firewallo/firewallo.nft > tutte.nft; bash tutte.nft start > /dev/null 2>&1; nft list ruleset > tutte
+python3 -I - <<'P'
+import re
+s=open("tutte").read()
+v=[c for c in re.findall(r"\tchain (\w+) \{\n\t\}\n",s) if c!="wan2dmz"]
+assert len(v)>5
+for c in v:
+    s=re.sub(r"\n?\tchain %s \{\n\t\}\n"%c,"",s); s=re.sub(r"\t\t[^\n]*jump %s\n"%c,"",s)
+f=lambda t: "\n".join(r for r in t.splitlines() if r)
+open("atteso","w").write(f(s)); r=open("senza").read(); open("senza","w").write(f(r))
+nomi=set(re.findall(r"chain (\w+) \{",r))
+open("orfane","w").write(" ".join(set(re.findall(r"jump (\w+)",r))-nomi))
+P
+A
+load vuote nft &
 load default nft & load debug nft & load baddns nft & load vars nft & load atomico nft &
 wait
 
@@ -156,6 +177,13 @@ check "restart: regole saltate scritte a schermo" bash -c "[ \$(grep -c 'WRONG R
 check "restart dal menù: non passa da stop" bash -c "! sed -n '/^restart () {/,/^}/p' '$REPO/usr/sbin/firewallo' | grep -qw stop"
 check "restart: il firewall non si apre mai" bash -c "grep -q 'policy drop' '$W/atomico/monitor' && ! grep -E 'chain inet filter (INPUT|FORWARD|OUTPUT).*policy accept' '$W/atomico/monitor'"
 check "nft che non funziona: errore e regole di prima" bash -c "grep -q 'nft does not work' '$W/atomico/out_rotto' && cmp '$W/atomico/rules_ko' '$W/atomico/rules_rotto'"
+echo "== Catene vuote"
+VUOTE=$W/vuote
+check "catene senza regole: né create né saltate" bash -c "! grep -qE 'lan2lan|wan2lan|dmz2lan|wan2wan' '$W/default/rules' && [ ! -s '$VUOTE/orfane' ]"
+check "catene con regole: create e raggiunte" bash -c "grep -q 'chain lan2wan' '$W/default/rules' && grep -q 'jump lan2wan' '$W/default/rules' && grep -q 'chain dpi ' '$W/default/rules'"
+check "catena vuota nominata in una regola scritta a mano: resta" bash -c "grep -q 'chain wan2dmz' '$VUOTE/rules' && grep -q 'tcp dport 7777 .*jump wan2dmz' '$VUOTE/rules'"
+check "catena con solo una regola sbagliata: vuota, tolta" bash -c "grep -q 'WRONG RULE SKIPPED' '$VUOTE/out' && ! grep -q lan2lan '$VUOTE/rules'"
+check "tolte solo le catene vuote e i loro salti" cmp "$VUOTE/atteso" "$VUOTE/senza"
 echo "== Regole scritte a mano"
 check "filter: regola con \$NFT caricata" grep -q 'comment "ESPLICITA"' "$W/vars/rules"
 check "nat: regola con \$NFT caricata" grep -q 'comment "CON_NFT"' "$W/vars/rules"
@@ -221,7 +249,7 @@ check "firewallo.service valido" bash -c "command -v systemd-analyze >/dev/null 
 
 echo "== IPv6"
 R6=$W/ipv6/rules
-check "le regole di zona valgono anche per IPv6" bash -c "grep -q 'hook input .*policy drop' '$R6' && grep -q 'tcp dport 22 .*lan2fw' '$R6' && grep -q 'jump wan2lan' '$R6'"
+check "le regole di zona valgono anche per IPv6" bash -c "grep -q 'hook input .*policy drop' '$R6' && grep -q 'tcp dport 22 .*lan2fw' '$R6' && grep -q 'jump lan2wan' '$R6'"
 check "regola scritta a mano senza indirizzi: anche IPv6" grep -q SOLO_PORTA "$R6"
 check "una tabella sola: niente più ip filter" bash -c "grep -q '^table inet filter' '$R6' && ! grep -qE '^table ip6? filter' '$R6'"
 check "DNS IPv6 in firewallo.conf accettato" grep -q 'ip6 daddr 2001:db8:53::1 udp dport 53' "$R6"
@@ -459,6 +487,64 @@ check "rollback: torna subito indietro" bash -c "grep -qx 0 '$C/subito.rc' && [ 
 check "timer che non parte: errore, regole nuove non caricate" bash -c "grep -qx 1 '$C/rotto.rc' && grep -qx 0 '$C/rotto.con'"
 check "start dal menù dopo apply: resta quello" bash -c "! grep -qx 0 '$C/menu.con'"
 check "apply a firewall fermo: rollback torna a fermo" test ! -s "$C/vuoto"
+
+echo "== Versioni della configurazione"
+prepare versioni; C=$W/versioni; mkdir "$C/bin"
+printf '#!/bin/bash\nexit 0\n' | tee "$C/bin/systemd-run" > "$C/bin/systemctl"; chmod +x "$C"/bin/*
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH"
+E=etc/firewallo; F=$E/filter/lan2fw; V=var/lib/firewallo/versions
+ctl() { usr/sbin/firewallo-ctl "$@"; }
+no() { ctl "$@" > no.out 2>&1; echo "$? $*" >> no.rc; }
+start() { bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; }
+somma() { find $E -type f ! -name '*.bck' -exec md5sum {} + | sort; }
+ctl --json version > zero.json
+start; start; ctl --json version > uno.json; somma > somma1; stat -c %a $V $V/1.tar.gz > modi
+ctl port add lan2fw tcp 7001 > /dev/null; ctl --json version > cambiato.json
+ctl apply > /dev/null; ctl port add lan2fw tcp 7002 > /dev/null; ctl --json confirm > conferma.json #7002 arriva dopo l'apply
+ctl --json version > due.json; ctl --json version diff 2 > diff2.json; ctl version diff 1 2 > diff12
+ctl --json version show 1 > mostra.json; ctl version show 2 filter/lan2fw > mostra2; no version show 1 ../../etc/passwd; no version show 1 filter; no version show 1 filter/; no version show 9
+ctl apply > /dev/null; ctl rollback > /dev/null; ctl --json version > annullato.json
+echo '# mai caricato' >> $E/nat/firewallo.nat; echo nuovo > $E/filter/mio; chmod 640 $F
+mv $E/filter/dmz2lan fuori; ln -s "$PWD/fuori" $E/filter/dmz2lan; echo '# via link' >> fuori; rm $E/filter/wan2wan
+ctl --json version restore 1 > torna.json; [ -L $E/filter/dmz2lan ]; echo $? > link.rc
+rm $E/filter/mio; mv fuori $E/filter/dmz2lan; somma > somma_torna; ctl --json version > dopo.json
+ctl version restore 3 > /dev/null; grep -c 'mai caricato' $E/nat/firewallo.nat > tre
+start; ctl version save 'con "virgolette" ~ e $(touch PRESO)' > /dev/null; ctl --json version > testo.json; ctl version > elenco
+(
+	#Le funzioni del menù, con less finto
+	eval "$(sed -n '/^versions () {/,/^}/p;/^versions_less () {/,/^}/p' usr/sbin/firewallo)"; . usr/share/firewallo/lib/firewallo.lib; . usr/share/firewallo/lang/firewallo.lang.it
+	firewallo-ctl() { ctl "$@"; }; less() { sed 's/^/LESS /'; }
+	quale=$(ctl version show 2 | grep -nx filter/lan2fw | cut -d: -f1); ultima=$(version_list | tail -n 1)
+	versions <<< $'2\n1\n3\n'$quale$'\n0\n0' > menu2 2>&1; versions <<< $ultima$'\n2\n0' > menu_uguale 2>&1
+	versions <<< $'1\n1\n0' > menu_prima 2>&1; versions <<< $'99\n' > menu99 2>&1
+)
+somma > prima_no; no version diff 99; no version restore 99; no version restore ../1; no version diff 1 x; no version pippo; no version restore; somma > dopo_no
+sed -i 's/^VERSIONS_MAX=.*/VERSIONS_MAX=3/' usr/share/firewallo/lib/firewallo.lib
+echo '# ancora' >> $F; ctl version save > /dev/null; ctl --json version > ultime.json; ls $V > file
+rm -rf $V; echo > $V; start; nft list chain inet filter INPUT > senza_versioni
+A
+( cd "$C" && timeout 80 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
+N='[v["n"] for v in d["versions"]]'
+check "nessuna versione: elenco vuoto" json zero.json "$N==[] and d['changed']==[]"
+check "start fa una versione, due start uguali una sola" json uno.json "$N==[1] and d['changed']==[]"
+check "leggibili solo da root" bash -c "[ \"\$(tr '\n' ' ' < '$C/modi')\" = '700 600 ' ]"
+check "file cambiati e non ancora caricati" json cambiato.json "$N==[1] and d['changed']==['filter/lan2fw']"
+check "confirm: versione con i file dell'apply, non quelli toccati dopo" bash -c "grep -q ' 2\.' '$C/conferma.json' && grep -q '^+TCPPORT=.*7001\"' '$C/diff12' && ! grep -q 7002 '$C/diff12'"
+check "elenco: file cambiati in ogni versione" json due.json "$N==[1,2] and d['versions'][1]['files']==['filter/lan2fw'] and d['changed']==['filter/lan2fw']"
+check "diff con i file di adesso" json diff2.json '"7002" in d["text"] and "now/filter/lan2fw" in d["text"]'
+check "show: elenco dei file e contenuto" bash -c "python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))[\"files\"]; sys.exit(not (\"firewallo.conf\" in f and \"filter/lan2wan\" in f and \"filter/\" not in f))' '$C/mostra.json' && grep -q 7001 '$C/mostra2'"
+check "menù: cosa è cambiato e contenuto di un file" bash -c "grep -q '^LESS +TCPPORT=.*7001' '$C/menu2' && grep -q '^LESS TCPPORT=.*7001' '$C/menu2'"
+check "menù: nessuna differenza detto a parole, mai less vuoto" bash -c "grep -q 'Nessuna differenza' '$C/menu_uguale' && ! grep -q LESS '$C/menu_uguale' && grep -q 'prima versione' '$C/menu_prima' && grep -q 'no version 99' '$C/menu99'"
+check "rollback: nessuna versione" json annullato.json "$N==[1,2]"
+check "restore: tutti i file come nella versione 1, anche quello cancellato" cmp "$C/somma1" "$C/somma_torna"
+check "restore: i link restano link" rc link.rc 0
+check "restore: quelli di prima diventano una versione" json dopo.json "$N==[1,2,3] and 'nat/firewallo.nat' in d['versions'][2]['files'] and d['versions'][2]['text']!=''"
+check "restore: si torna anche ai file mai caricati" rc tre 1
+check "save con un testo: niente doppione, niente eseguito" bash -c "python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(\"virgolette\" not in d[\"versions\"][-1][\"text\"])' '$C/testo.json' && [ \$(wc -l < '$C/elenco') = \$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))[\"versions\"]))' '$C/testo.json') ] && [ ! -e '$C/PRESO' ]"
+check "comandi sbagliati: rifiutati, file intatti" bash -c "[ \$(wc -l < '$C/no.rc') = 10 ] && ! grep -q '^0' '$C/no.rc' && cmp '$C/prima_no' '$C/dopo_no'"
+check "si tengono solo le ultime" bash -c "[ \$(grep -c 'tar.gz' '$C/file') = 3 ] && [ \$(grep -c info '$C/file') = 3 ]"
+check "versioni non scrivibili: il firewall parte lo stesso" grep -q 'policy drop' "$C/senza_versioni"
 
 # ---------- Controllo di firewallo.conf ----------
 echo "== Controllo di firewallo.conf"

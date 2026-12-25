@@ -61,6 +61,11 @@ output of the last start, active rules, kernel log of the firewall
 .B export_conf, restore_conf
 back up and restore
 .I /etc/firewallo
+.TP
+.B versions
+versions of the configuration: look at their files, see what changed and go back to one of them.
+.B start
+makes a new one when the files changed
 .SH FILES
 .TP
 .I /etc/firewallo/firewallo.conf
@@ -74,6 +79,10 @@ Suricata configuration and block rules, used by firewallo\-suricata.service
 .TP
 .I /var/lib/firewallo/rules.nft
 rules loaded at boot by firewallo.service
+.TP
+.I /var/lib/firewallo/versions/
+the last 100 versions of
+.I /etc/firewallo
 .TP
 .I /var/log/firewallo/status.log
 output of the last start or stop

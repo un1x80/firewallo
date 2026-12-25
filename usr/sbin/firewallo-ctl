@@ -66,6 +66,16 @@ usage: firewallo-ctl [--json] <command>
                   file: a zone, dpi, conf, nat, mangle, route, interfaces, sysctl
   export [file], import <file>
                   back up and restore /etc/firewallo; with --json as base64, import base64:...
+  version         versions of the configuration: confirm and the start menu entry make one when
+                  the files changed, the last 100 are kept
+  version save [text]
+                  make one now, or give a text to the last one if nothing changed
+  version show <n> [file]
+                  files of version n, or the content of one, e.g. version show 3 filter/lan2wan
+  version diff <n> [m]
+                  what changed from version n to the files of now, or to version m
+  version restore <n>
+                  put back the files of version n; the rules change with apply
 USO
 }
 
@@ -652,6 +662,86 @@ cp -r "$new"/firewallo/. "$DIRCONF/" || fail 1 "cannot write in $DIRCONF, the pr
 done_ok "${CTL_IMPORTED:-Configurazione ripristinata, quella di prima è in} $prev"
 }
 
+# ---------- version ----------
+# Le copie le fanno le funzioni version_* di firewallo.lib
+version_ok () { [[ "$1" =~ ^[1-9][0-9]{0,8}$ ]] || fail 2 "wrong version number '$1'" ; [ -f "$VERSIONS/$1.tar.gz" ] || fail 1 "there is no version $1" ; }
+version_unpack () { mkdir "$2" && tar -C "$2" --strip-components=2 -xzf "$1" ; } # file directory
+do_version () {
+local what=$1 n tmp sep="" when files text now="" to=now before f dst sur=no
+case "$what:$#" in
+	:0|save:[12]|show:[23]|diff:[23]|restore:2) ;;
+	*) fail 2 "usage: firewallo-ctl version [save [text] | show <n> [file] | diff <n> [m] | restore <n>]" ;;
+esac
+case "$what" in show|diff|restore) version_ok "$2" ;; esac
+[ "$what" != diff ] || [ "$3" = "" ] || version_ok "$3"
+if [ "$what" = save ] ; then
+	[ ${#2} -le 200 ] || fail 2 "text: up to 200 characters"
+	n=$(version_add "$2" yes) || fail 1 "cannot write in $VERSIONS"
+	done_ok "${CTL_VERSION:-Versione} $n" ; return
+fi
+tmp=$(mktemp -d) || fail 1 "cannot write a temporary file"
+trap 'rm -rf "$tmp"' EXIT
+case "$what" in
+	"")
+		n=$(version_list | tail -n 1)
+		[ "$n" = "" ] || { version_take "$tmp/v" && now=$(version_changed "$n" "$tmp/v.md5" | tr '\n' ' ') ; } || fail 1 "cannot read $DIRCONF"
+		[ "$JSON" != yes ] || printf '{"ok":true,"versions":['
+		for n in $(version_list) ; do
+			{ read -r when ; read -r files ; read -r text ; } < "$VERSIONS/$n.info"
+			if [ "$JSON" = yes ] ; then
+				printf '%s{"n":%s,"time":%s,"files":%s,"text":%s}' "$sep" "$n" "$when" "$(json_words "$files")" "$(json_str "$text")" ; sep=,
+			else
+				printf '%4d  %s  %s%s\n' "$n" "$(date -d "@$when" '+%d/%m/%Y %H:%M')" "$files" "${text:+  ($text)}"
+			fi
+		done
+		if [ "$JSON" = yes ] ; then printf '],"changed":%s}\n' "$(json_words "$now")"
+		elif [ "$now" != "" ] ; then echo "${CTL_VERSION_CHANGED:-File cambiati e non ancora in una versione:} $now" ; fi ;;
+	show)
+		files=$(tar -tzf "$VERSIONS/$2.tar.gz" | sed -n 's|^etc/firewallo/\(.*[^/]\)$|\1|p' | LC_ALL=C sort) && [ "$files" != "" ] || fail 1 "cannot read version $2"
+		if [ $# = 3 ] ; then
+			#Solo un nome dell'elenco, scritto uguale
+			grep -qxF -- "$3" <<< "$files" && [[ "$3" != *$'\n'* ]] || fail 1 "there is no file '$3' in version $2"
+			version_unpack "$VERSIONS/$2.tar.gz" "$tmp/old" || fail 1 "cannot unpack version $2"
+			show_text < "$tmp/old/$3"
+		elif [ "$JSON" = yes ] ; then
+			printf '{"ok":true,"files":' ; json_lines <<< "$files" ; echo '}'
+		else
+			echo "$files"
+		fi ;;
+	diff)
+		version_unpack "$VERSIONS/$2.tar.gz" "$tmp/version-$2" || fail 1 "cannot unpack version $2"
+		if [ "$3" != "" ] ; then
+			to="version-$3"
+			[ "$2" = "$3" ] || version_unpack "$VERSIONS/$3.tar.gz" "$tmp/$to" || fail 1 "cannot unpack version $3"
+		else
+			version_take "$tmp/v" && version_unpack "$tmp/v.tar.gz" "$tmp/now" || fail 1 "cannot read $DIRCONF"
+		fi
+		( cd "$tmp" && diff -ruN "version-$2" "$to" ) > "$tmp/diff"
+		[ $? -le 1 ] || fail 1 "cannot compare the versions"
+		show_text < "$tmp/diff" ;;
+	restore)
+		lock
+		version_unpack "$VERSIONS/$2.tar.gz" "$tmp/old" || fail 1 "cannot unpack version $2, nothing was changed"
+		#Anche i file mai caricati restano fra le versioni
+		before=$(version_add "${CTL_VERSION_BEFORE:-prima di tornare alla versione} $2") || fail 1 "cannot save the current files, nothing was changed"
+		[ ! -f "$tmp/old/suricata/block.rules" ] || cmp -s "$tmp/old/suricata/block.rules" "$DPI_RULES" || sur=yes
+		[ $sur = no ] || [ ! -e "$DPI_RULES" ] || cp -p "$DPI_RULES" "$DPI_RULES.bck" || fail 1 "cannot write $DPI_RULES.bck, nothing was changed"
+		#Un file per volta, seguendo i link. I file nati dopo quella versione restano
+		while IFS= read -r f ; do
+			dst=$(readlink -m "$DIRCONF/$f")
+			cmp -s "$tmp/old/$f" "$dst" && continue
+			mkdir -p "$(dirname "$dst")" && cp --preserve=mode "$tmp/old/$f" "$dst.firewallo-ctl" && mv "$dst.firewallo-ctl" "$dst" ||
+				{ rm -f "$dst.firewallo-ctl" ; fail 1 "cannot write $dst, some files may be already changed: the previous ones are in version $before" ; }
+		done < <(cd "$tmp/old" && find . -type f -printf '%P\n')
+		#I siti bloccati valgono subito, come con dpi block
+		if [ $sur = yes ] && command -v suricata > /dev/null && systemctl is-active --quiet $DPI_SERVICE ; then
+			text=$(suricata_apply 2>&1 9>&-) || fail 1 "files restored except the Suricata block rules: $(plain <<< "$text")"
+		fi
+		done_ok "${CTL_VERSION_RESTORED:-Rimessi i file della versione} $2. ${CTL_VERSION_PREVIOUS:-Quelli di prima sono nella versione} $before. ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}" ;;
+esac
+return 0
+}
+
 # ---------- apply, confirm, rollback, save ----------
 # apply mette da parte le regole attive in $APPLY_PREV (firewallo.lib) e prepara un timer di systemd che le rimette:
 # il timer va avanti anche se cade la connessione. confirm toglie il file e il timer.
@@ -694,6 +784,8 @@ if ! systemd-run --quiet --collect --unit=$TIMER --on-active="$secs" --timer-pro
 	rollback_now ; fail 1 "cannot start the rollback timer, the new rules were not loaded"
 fi
 echo $(( $(date +%s) + secs )) > "$DEADLINE"
+#I file di adesso diventano una versione con confirm, anche se nel frattempo cambiano ancora
+version_take "$APPLY_VERSION" 2>/dev/null || rm -f "$APPLY_VERSION".*
 if ! out=$(FIREWALLO_APPLY=yes /usr/libexec/firewallo/firewallo.nft start 2>&1 9>&-) ; then
 	timer_stop ; rollback_now
 	fail 1 "rules not loaded, the previous ones are still running: $(grep -E 'ERROR' <<< "$out" | plain)"
@@ -711,15 +803,18 @@ $skipped"
 fi
 }
 do_confirm () {
+local n text
 lock
 apply_pending || fail 1 "nothing to confirm"
 rm -f "$APPLY_PREV" "$DEADLINE" ; timer_stop
-done_ok "${CTL_CONFIRMED:-Regole confermate. Per averle anche al riavvio: firewallo-ctl save.}"
+if n=$(version_keep "$APPLY_VERSION" 2>/dev/null) ; then text="${CTL_VERSION:-Versione} $n." ; else text="${CTL_VERSION_FAILED:-Versione della configurazione non salvata.}" ; fi
+rm -f "$APPLY_VERSION".*
+done_ok "${CTL_CONFIRMED:-Regole confermate. Per averle anche al riavvio: firewallo-ctl save.} $text"
 }
 # Se nft non riprende le regole di prima si caricano quelle di avvio, per non restare con quelle in prova
 rollback_now () {
 $NFT -f "$APPLY_PREV" || /usr/libexec/firewallo/firewallo-boot > /dev/null 9>&- || return 1
-rm -f "$APPLY_PREV" "$DEADLINE"
+rm -f "$APPLY_PREV" "$DEADLINE" "$APPLY_VERSION".*
 }
 do_rollback () {
 lock
@@ -747,7 +842,7 @@ for a in "$@" ; do
 done
 CMD=${ARGS[0]}
 case "$CMD:${#ARGS[@]}" in
-	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|logs:[123]|read:*|write:*|export:[12]|import:*) ;;
+	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
 	:*) usage >&2 ; exit 2 ;;
 	status:*|list:*|apply:*|confirm:*|rollback:*|save:*|stop:*|reset:*|ruleset:*|last-start:*|logs:*|export:*) fail 2 "too many arguments for $CMD" ;;
 	*) fail 2 "unknown command '$CMD'" ;;
@@ -756,5 +851,6 @@ esac
 [ -r "$DIRCONF/firewallo.conf" ] || fail 1 "cannot read $DIRCONF/firewallo.conf"
 source "$DIRLIB/firewallo.lib"
 DEADLINE="$APPLY_DIR/deadline"
+APPLY_VERSION="$APPLY_DIR/version"
 [ -f "$DIRLANG/firewallo.lang.$LANG" ] && source "$DIRLANG/firewallo.lang.$LANG"
 "do_$CMD" "${ARGS[@]:1}"
