@@ -621,7 +621,7 @@ echo "== firewallo-ctl apply, confirm, rollback, save"
 prepare apply; C=$W/apply; mkdir "$C/bin"
 cat > "$C/bin/systemd-run" <<A
 #!/bin/bash
-echo "\$*" >> "$C/systemd-run.args"; [ ! -e "$C/rotto" ] || exit 1
+echo "\$* accesa=\$(cut -d. -f1 /proc/uptime)" >> "$C/systemd-run.args"; [ ! -e "$C/rotto" ] || exit 1
 setsid bash -c 'sleep 3; exec "\$@" > "$C/timer.out" 2>&1' _ "\${@: -2}" > /dev/null 2>&1 &
 echo \$! > "$C/timer.pid"
 A
@@ -656,7 +656,7 @@ A
 rc() { grep -qx "$2" "$C/$1"; }
 check "apply: regole nuove caricate, quella sbagliata saltata e detta" json apply.out 'd["ok"] and 50<d["confirm_within"]<=60 and len(d["skipped"])==1 and "sbagliata" in d["skipped"][0] and open(sys.argv[1].replace("out","con")).read().strip()!="0"'
 check "apply: status dice quanti secondi restano" json pend.json 'd["running"] and 0<d["pending"]<=60'
-check "apply: il timer è preparato con i secondi chiesti" bash -c "grep -q -- '--on-active=60 ' '$C/systemd-run.args' && grep -q -- '--on-active=90 ' '$C/systemd-run.args'"
+check "apply: il timer è preparato con i secondi chiesti" python3 -I -c 'import re,sys; d=[int(a)-int(b) for a,b in re.findall(r"--on-boot=(\d+) .*accesa=(\d+)",open(sys.argv[1]).read())]; sys.exit(not all(any(abs(x-n)<=1 for x in d) for n in (60,90)))' "$C/systemd-run.args"
 check "apply: secondi fuori misura, uscita 2" rc secondi.rc 2
 check "save: rifiutato prima della conferma" bash -c "grep -qx 1 '$C/salva_no.rc' && grep -q confirm '$C/salva_no.out'"
 check "senza conferma: tornano da sole le regole di prima, anche dopo due apply" cmp "$C/prima" "$C/tornate"

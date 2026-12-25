@@ -848,7 +848,8 @@ if ! apply_pending ; then
 fi
 #Prima il timer e poi le regole: se le regole chiudono fuori chi le carica, il ritorno è già pronto
 timer_stop
-if ! systemd-run --quiet --collect --unit=$TIMER --on-active="$secs" --timer-property=AccuracySec=1s \
+#Contati dall'accensione della macchina: con --on-active un "systemctl daemon-reload" (installando un pacchetto) li fa ripartire da capo
+if ! systemd-run --quiet --collect --unit=$TIMER --on-boot="$(( $(cut -d. -f1 /proc/uptime) + secs ))" --timer-property=AccuracySec=1s \
 	"$(readlink -f "$0")" rollback 9>&- 2>/dev/null ; then
 	rollback_now ; fail 1 "cannot start the rollback timer, the new rules were not loaded"
 fi
