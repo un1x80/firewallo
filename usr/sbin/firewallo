@@ -164,7 +164,7 @@ log_filter () {
           "wan2fw" "wan2lan" "wan2wan" "wan2vpns" "wan2dmz" 	\
           "vpns2fw" "vpns2lan" "vpns2wan" "vpns2vpns" "vpns2dmz"\
           "dmz2fw" "dmz2lan" "dmz2wan" "dmz2vpns" "dmz2dmz"  	\
-		  "state" "icmp_good" "bad_tcp_flags" "nothing"			\
+		  "state" "dnserv" "icmp_good" "bad_tcp_flags" "nothing"			\
 		  "POSTROUTING" "PREROUTING" "DROP" "OUTPUT_DROP"       \
           "INPUT_DROP" "FORWARD_DROP" "INVALID_DROP" "SPOOF_DROP" "EXIT")
 
@@ -181,7 +181,7 @@ log_filter () {
         elif [ "$1" = "live" ] && [ "$opt" != "nothing" ]; then
             # Filtra i log live con grep
 			echo "Logging $1 $opt --- Press Ctrl+C to exit"
-            journalctl -k -f | grep $opt &  # Esegui in background
+            log_live "$opt" &  # Esegui in background
             PID=$!  # Salva il PID
             trap "echo 'Exit From Log ...'; kill $PID" SIGINT  # Cattura Ctrl+C
             wait $PID  # Aspetta che il processo termini

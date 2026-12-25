@@ -33,6 +33,10 @@ The release notes on GitHub are taken from here.
   changed `/etc/firewallo/filter/dmz2fw`, from the next `start`: **if you manage the firewall from the DMZ, put 22 back in `TCPPORT`.**
 - The rules that allow the DNS servers in `firewallo.conf` and the root servers no longer apply to traffic from the WAN, nor from
   interfaces that are in no zone. **If the DMZ uses a DNS server in the LAN, open port 53 in `dmz2lan`** (`TCPPORT` and `UDPPORT`).
+- Pings through the firewall follow the zones: from the LAN and the VPN they go everywhere, from the DMZ only to the WAN and the DMZ.
+  **From the DMZ to the LAN or the VPN, and from the WAN inwards, they are closed unless a rule opens them**, for example
+  `firewallo-ctl add dmz2lan rule "icmp type echo-request accept"`. Pings to the firewall itself and ICMP errors work as before.
+- Logs in the menu: `live` shows the last 20 lines of the chosen chain and then the new ones; `dnserv` is in the list.
 - Spoofed addresses are dropped: a packet from the WAN with an address that is routed to the LAN or the DMZ, or from the DMZ with one
   routed to the LAN (`SPOOF_DROP` in the logs). To turn it off, write `$NFT "flush chain inet filter antispoof"` in `filter/fw2fw`.
 - Packets that belong to no connection (`ct state invalid`) are dropped before the zone rules (`INVALID_DROP` in the logs).

@@ -278,6 +278,16 @@ dist=$(find "$DIRCONF" -name '*.dpkg-dist' 2>/dev/null | sort | tr '\n' ' ')
 return $found
 }
 
+#Log del kernel in diretta: prima le ultime 20 righe con quel testo, poi quelle nuove, senza perderne in mezzo.
+#exec: il processo è journalctl, così chi chiama lo ferma con kill e grep finisce da solo
+log_live () { # testo
+local cur
+cur=$(journalctl -q -k -n 1 --show-cursor -o cat | sed -n 's/^-- cursor: //p')
+[ "$cur" = "" ] && exec journalctl -q -k -f > >(grep --line-buffered -- "$1")
+journalctl -q -k -r --cursor="$cur" | grep -m 20 -- "$1" | tac
+exec journalctl -q -k -f --no-tail --after-cursor="$cur" > >(grep --line-buffered -- "$1")
+}
+
 ############ DPI (Suricata) ############
 #Le regole in filter/dpi (scritte da magic_dpi.sh) fanno "jump dpi" da FORWARD: dpi segna la connessione
 #(ct mark) e torna indietro, così il pacchetto passa comunque dalle catene di zona.

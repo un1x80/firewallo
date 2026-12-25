@@ -258,7 +258,7 @@ if [ "$IPV6" = "no" ] ; then
 	done
 fi
 
-CHAINS="icmp_good tcp_flags stato dnserv 	    \
+CHAINS="icmp_good ping_good tcp_flags stato dnserv 	    \
 lan2wan lan2dmz lan2lan lan2vpns lan2fw 	    \
 wan2wan wan2dmz wan2lan wan2vpns wan2fw 	    \
 dmz2wan dmz2dmz dmz2lan dmz2vpns dmz2fw 	    \
@@ -348,17 +348,19 @@ $NFT "add rule inet filter icmp_good icmp type $ICMP $LOG_LIMIT log prefix \"ACC
 $NFT "add rule inet filter icmp_good icmp type $ICMP counter accept" 
 done
 
-$NFT "add rule inet filter icmp_good icmp type echo-request $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
-$NFT "add rule inet filter icmp_good icmp type echo-request counter accept"
-$NFT "add rule inet filter icmp_good icmp type echo-reply $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
-$NFT "add rule inet filter icmp_good icmp type echo-reply counter accept"
+$NFT "add rule inet filter ping_good icmp type echo-request $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
+$NFT "add rule inet filter ping_good icmp type echo-request counter accept"
+$NFT "add rule inet filter ping_good icmp type echo-reply $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
+$NFT "add rule inet filter ping_good icmp type echo-reply counter accept"
 #limit rate 90/minute burst 5 packets counter accept
 
 #IPv6 non funziona senza questi: errori, MTU, e i messaggi con cui trova i vicini e il router (solo dalla stessa rete, hoplimit 255)
 $NFT "add rule inet filter icmp_good icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } ip6 hoplimit 255 counter accept"
 $NFT "add rule inet filter icmp_good icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr { ::, fe80::/10 } counter accept"
-$NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, echo-reply } $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
-$NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, echo-reply } counter accept"
+$NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
+$NFT "add rule inet filter ping_good icmpv6 type { echo-request, echo-reply } $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
+$NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } counter accept"
+$NFT "add rule inet filter ping_good icmpv6 type { echo-request, echo-reply } counter accept"
 #Indirizzo IPv6 dal provider (DHCPv6)
 for wanifs in ${WANIF[*]} ; do
 $NFT "add rule inet filter INPUT iifname $wanifs ip6 saddr fe80::/10 udp sport 547 udp dport 546 counter accept"
@@ -372,13 +374,15 @@ $NFT "add rule inet filter FORWARD counter jump stato"		###
 #Pacchetti che non appartengono a nessuna connessione
 $NFT "add rule inet filter FORWARD ct state invalid $LOG_LIMIT log prefix \"INVALID_DROP : \" flags all"
 $NFT "add rule inet filter FORWARD ct state invalid counter drop"
-#DNS da LAN, DMZ e VPN, mai dalla WAN. Dalla DMZ solo verso WAN e DMZ: per un DNS in LAN si apre la 53 in dmz2lan
+#DNS e ping da LAN, DMZ e VPN, mai dalla WAN. Dalla DMZ solo verso WAN e DMZ: verso la LAN decide dmz2lan
 for i in ${LANIF[*]} $VPNIF ; do
 $NFT "add rule inet filter FORWARD iifname $i counter jump dnserv"
+$NFT "add rule inet filter FORWARD iifname $i counter jump ping_good"
 done
 for dmzifs in ${DMZIF[*]} ; do
 	for i in ${WANIF[*]} ${DMZIF[*]} ; do
 	$NFT "add rule inet filter FORWARD iifname $dmzifs oifname $i counter jump dnserv"
+	$NFT "add rule inet filter FORWARD iifname $dmzifs oifname $i counter jump ping_good"
 	done
 done
 $NFT "add rule inet filter FORWARD counter jump icmp_good"	###
@@ -442,6 +446,7 @@ $NFT "add rule inet filter FORWARD iifname \"lo\" log prefix \"ACCEPTED FORWARD 
 	$NFT "add rule inet filter INPUT iifname $i counter jump dnserv"
     done
     $NFT "add rule inet filter INPUT 	counter jump icmp_good"
+    $NFT "add rule inet filter INPUT 	counter jump ping_good"
     $NFT "add rule inet filter INPUT 	counter jump tcp_flags"
     $NFT "add rule inet filter INPUT iifname \"lo\" log prefix \"ACCEPT INPUT localhost : \" 	counter accept"
     for lanifs in ${LANIF[*]} ; do
@@ -457,6 +462,7 @@ $NFT "add rule inet filter FORWARD iifname \"lo\" log prefix \"ACCEPTED FORWARD 
     $NFT "add rule inet filter OUTPUT counter jump stato"
     $NFT "add rule inet filter OUTPUT counter jump dnserv"
     $NFT "add rule inet filter OUTPUT counter jump icmp_good"
+    $NFT "add rule inet filter OUTPUT counter jump ping_good"
     $NFT "add rule inet filter OUTPUT counter jump tcp_flags"
     $NFT "add rule inet filter OUTPUT oifname \"lo\" log prefix \"ACCEPTED OUTPUT localhost : \" counter accept"
     for dmzifs in ${DMZIF[*]} ; do

@@ -135,6 +135,7 @@ load ipv6 nft & load ipv6no nft &
 prepare zone; set_conf zone LANIF eth0; set_conf zone WANIF eth1; set_conf zone DMZIF eth2; set_conf zone DNS2 10.0.1.2
 sed -i 's/^TCPPORT=.*/TCPPORT="22 80"/' "$W/zone/etc/firewallo/filter/wan2fw"
 sed -i 's/^UDPPORT=.*/UDPPORT="700"/' "$W/zone/etc/firewallo/filter/"{wan2fw,dmz2fw,lan2fw}
+printf '\nnft "add rule inet filter dmz2lan ip daddr 10.0.1.3 icmp type echo-request counter accept"\n' >> "$W/zone/etc/firewallo/filter/dmz2lan"
 cat > "$W/zone/after.sh" <<'A'
 command -v ip >/dev/null && command -v python3 >/dev/null || exit 0
 for z in 1 2 3; do unshare -n sleep 60 & N[z]=$!; done; sleep 0.5
@@ -150,7 +151,13 @@ done
 ip route add default via 10.0.2.2
 # in WAN: 8.8.8.8 e gli indirizzi falsi di una macchina della LAN e di una della DMZ
 for a in 8.8.8.8/32 10.0.1.9/32 10.0.3.9/32; do in_ 2 ip addr add $a dev lo; done; in_ 2 ip addr add fd00:1::9/128 dev lo nodad
-in_ 3 ip addr add 10.0.1.9/32 dev lo
+in_ 3 ip addr add 10.0.1.9/32 dev lo; in_ 1 ip addr add 10.0.1.3/24 dev c0
+if command -v ping >/dev/null; then
+    p() { in_ $1 ping -c1 -W1 -q $3 >/dev/null 2>&1 && echo "$2 si" || echo "$2 no"; }
+    { p 3 dmz_lan 10.0.1.2 & p 3 dmz_lan6 fd00:1::2 & p 2 wan_lan 10.0.1.2 & p 2 wan_dmz 10.0.3.2 & p 2 wan_dmz6 fd00:3::2 & p 3 dmz_lan_aperto 10.0.1.3 &
+      p 3 dmz_wan 10.0.2.2 & p 3 dmz_fw 10.0.3.1 & p 2 wan_fw 10.0.2.1 & p 1 lan_wan 10.0.2.2 & p 1 lan_dmz 10.0.3.2 & p 1 lan_dmz6 fd00:3::2 & p 1 lan_fw6 fd00:1::1 &
+      in_ 1 true; ping -c1 -W1 -q 10.0.3.2 >/dev/null 2>&1 && echo fw_dmz si || echo fw_dmz no; sleep 2; } > ping
+fi
 cat > ascolta.py <<'P'
 import select,socket,sys,time
 S=[]
@@ -349,6 +356,24 @@ if [ -f "$Z/input_dopo" ]; then
 else
     echo "  (mancano ip o python3: salto le prove con pacchetti veri)"
 fi
+if [ -f "$Z/ping" ]; then
+    check "ping da DMZ a LAN e da WAN a LAN e DMZ (IPv4 e IPv6): chiusi" bash -c "[ \$(grep -cxE '(dmz_lan|dmz_lan6|wan_lan|wan_dmz|wan_dmz6) no' '$Z/ping') = 5 ]"
+    check "ping da DMZ a LAN con una regola in dmz2lan: passa" grep -qx 'dmz_lan_aperto si' "$Z/ping"
+    check "tutti gli altri ping passano" bash -c "[ \$(grep -cE '(dmz_wan|dmz_fw|wan_fw|lan_wan|lan_dmz|lan_dmz6|lan_fw6|fw_dmz) si' '$Z/ping') = 8 ]"
+fi
+# log_live con un journalctl finto: 30 righe vecchie di lan2fw, poi due nuove di cui una di un'altra catena
+mkdir -p "$W/live"; cat > "$W/live/journalctl" <<'J'
+#!/bin/bash
+case " $* " in
+    *" --show-cursor "*) echo ultima; echo "-- cursor: s=1" ;;
+    *" -r --cursor=s=1 "*) for i in {30..1}; do echo "lan2fw $i"; echo "wan2fw $i"; done ;;
+    *" -f --no-tail --after-cursor=s=1 "*) echo "wan2fw 31"; echo "lan2fw 31"; exec sleep 20 ;;
+esac
+J
+chmod +x "$W/live/journalctl"
+bash -c '. "$1" >/dev/null 2>&1; PATH=$2:$PATH; log_live lan2fw > $2/out & P=$!; sleep 1.5; cat /proc/$P/comm > $2/comm; kill $P; wait $P 2>/dev/null' x "$REPO/usr/share/firewallo/lib/firewallo.lib" "$W/live"
+check "log live: ultime 20 righe in ordine, poi quelle nuove" bash -c "cmp '$W/live/out' <(for i in {11..31}; do echo \"lan2fw \$i\"; done)"
+check "log live: fermandolo non resta acceso niente" grep -qx sleep "$W/live/comm"
 check "configurazione predefinita: nessuna regola saltata" hasnt 'WRONG RULE SKIPPED' "$W/default/out"
 check "SSH dalla DMZ al firewall: chiuso di fabbrica" bash -c "! grep -q dmz2fw '$W/default/rules'"
 check "log dei blocchi e dei ping sempre con un limite" bash -c "grep -q 'limit rate 10/second.*INPUT_DROP' '$W/default/rules' && ! grep -E '_DROP|DROP PortScan|icmp_good :' '$W/default/rules' | grep -v 'limit rate'"
