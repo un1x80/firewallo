@@ -152,6 +152,15 @@ open("orfane","w").write(" ".join(set(re.findall(r"jump (\w+)",r))-nomi))
 P
 A
 load vuote nft &
+# sbin: NFT=/sbin/nft è lo stesso programma, tutto deve arrivare a nft in una volta sola (una generation)
+prepare sbin; sed -i 's|^NFT=.*|NFT=/sbin/nft|' "$W/sbin/etc/firewallo/firewallo.conf"
+printf '\n/sbin/nft "add rule inet filter lan2fw tcp dport 7070 counter accept"\n' >> "$W/sbin/etc/firewallo/filter/lan2fw"
+cat > "$W/sbin/after.sh" <<'A'
+nft monitor > monitor & M=$!; sleep 0.5
+bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; sleep 0.5; kill $M
+usr/sbin/firewallo-ctl list lan2fw > elenco
+A
+load sbin nft &
 load default nft & load debug nft & load baddns nft & load vars nft & load atomico nft &
 wait
 
@@ -177,6 +186,8 @@ check "restart: regole saltate scritte a schermo" bash -c "[ \$(grep -c 'WRONG R
 check "restart dal menù: non passa da stop" bash -c "! sed -n '/^restart () {/,/^}/p' '$REPO/usr/sbin/firewallo' | grep -qw stop"
 check "restart: il firewall non si apre mai" bash -c "grep -q 'policy drop' '$W/atomico/monitor' && ! grep -E 'chain inet filter (INPUT|FORWARD|OUTPUT).*policy accept' '$W/atomico/monitor'"
 check "nft che non funziona: errore e regole di prima" bash -c "grep -q 'nft does not work' '$W/atomico/out_rotto' && cmp '$W/atomico/rules_ko' '$W/atomico/rules_rotto'"
+check "NFT=/sbin/nft: stesse regole, caricate in un colpo solo" bash -c "diff <(grep -v 'dport 7070' '$W/sbin/rules') '$W/default/rules' && grep -q 'dport 7070' '$W/sbin/rules' && [ \$(grep -c 'new generation' '$W/sbin/monitor') = 1 ]"
+check "regola scritta con /sbin/nft: riconosciuta da list" grep -qE '^ +1  tcp dport 7070' "$W/sbin/elenco"
 echo "== Catene vuote"
 VUOTE=$W/vuote
 check "catene senza regole: né create né saltate" bash -c "! grep -qE 'lan2lan|wan2lan|dmz2lan|wan2wan' '$W/default/rules' && [ ! -s '$VUOTE/orfane' ]"

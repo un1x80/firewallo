@@ -132,11 +132,14 @@ else
 fi
 }
 
-#Da qui in poi nft, /usr/sbin/nft e $NFT chiamano raccogli
+#Da qui in poi nft, /usr/sbin/nft, /sbin/nft (lo stesso programma, /sbin è un link) e $NFT chiamano raccogli
 nft () {
 raccogli "$@"
 }
 /usr/sbin/nft () {
+raccogli "$@"
+}
+/sbin/nft () {
 raccogli "$@"
 }
 

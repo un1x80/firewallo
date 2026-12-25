@@ -123,7 +123,7 @@ echo "]}"
 scan_file () { # file: usa le variabili di chi la chiama
 local row stmt="" start=0 quotes kind chain text table
 local re_port='^(TCPPORT|UDPPORT)=["'\'']?([^"'\''#]*)'
-local re_rule='^("?\$\{?NFT\}?"?|(/usr/sbin/)?nft)[[:space:]]+["'\'']?((add|insert)[[:space:]]+rule[[:space:]]+(inet|ip6?)[[:space:]]+(filter|nat|mangle)[[:space:]]+([^[:space:]]+)[[:space:]]+(.*))$'
+local re_rule='^("?\$\{?NFT\}?"?|((/usr)?/sbin/)?nft)[[:space:]]+["'\'']?((add|insert)[[:space:]]+rule[[:space:]]+(inet|ip6?)[[:space:]]+(filter|nat|mangle)[[:space:]]+([^[:space:]]+)[[:space:]]+(.*))$'
 while IFS= read -r row || [ "$row" != "" ] ; do
 	line=$((line+1))
 	if [ "$stmt" = "" ] ; then
@@ -169,7 +169,7 @@ if [[ "$stmt" =~ $re_port ]] ; then
 fi
 n=$((n+1)) ; kind=other ; chain="" ; text=$stmt ; LAST_N=$n
 if [[ "$stmt" =~ $re_rule ]] ; then
-	kind=rule ; chain=${BASH_REMATCH[7]} ; text=${BASH_REMATCH[8]}
+	kind=rule ; chain=${BASH_REMATCH[8]} ; text=${BASH_REMATCH[9]}
 	#Come fa la shell: \\" resta una virgoletta, le altre spariscono
 	text=${text//\\\"/$'\001'} ; text=${text//\"/} ; text=${text%\'} ; text=${text//$'\001'/\"}
 fi
