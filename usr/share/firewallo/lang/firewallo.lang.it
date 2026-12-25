@@ -162,6 +162,7 @@ CTL_CONFIRMED="Regole confermate. Per averle anche al riavvio: firewallo-ctl sav
 CTL_ROLLED_BACK="Sono tornate le regole di prima. I file in /etc/firewallo non sono cambiati."
 SAVE_PENDING_APPLY="ERRORE: regole in prova, non salvate. Prima: firewallo-ctl confirm."
 CTL_USE_APPLY="Per attivare la modifica: firewallo-ctl apply"
+CTL_DOS_DROPPED="pacchetti scartati:"
 CTL_ADDED="Aggiunta regola"
 CTL_DELETED="Tolta regola"
 CTL_EDITED="Cambiata regola"

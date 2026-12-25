@@ -151,6 +151,21 @@ if [ "$LOGF" = "" ] || [ "$LOGF" = "/etc/firewallo/status.log" ] ; then
 	LOGF="/var/log/firewallo/status.log"
 fi
 
+#Limiti contro i flood: DOS_<tipo>_<SRC|DST>="pacchetti-al-secondo burst" in firewallo.conf. Se manca o è vuota il limite è spento
+DOS_TYPES="SYN UDP TCP ICMP IP"
+#Le regole attive, senza gli indirizzi che i limiti dos_* stanno contando: cambiano di continuo e non sono configurazione
+rules_list () {
+local out
+out=$($NFT list ruleset) || return 1
+awk '
+/^\tset dos_/ { dos = 1 }
+/^\t}/ { dos = 0 }
+dos && /^\t\telements = \{/ { salta = 1 }
+!salta
+salta && /}/ { salta = 0 }
+' <<< "$out"
+}
+
 #Regole senza contatori e commenti, per confrontare quelle attive con quelle salvate
 rules_normalize () {
 sed -E -e '/^[[:space:]]*(#|flush ruleset[[:space:]]*$|$)/d' \
@@ -175,7 +190,7 @@ save_status () {
 local saved service running pending=1
 [ "$NFT" != "" ] || return 1
 saved=${NFT_SAVED:-$RULES_SAVED} ; service=firewallo.service
-running=$($NFT list ruleset 2>/dev/null | rules_normalize)
+running=$(rules_list 2>/dev/null | rules_normalize)
 #Dopo stop/reset INPUT resta con policy accept: il firewall è aperto, non va salvato
 fw_running || running=""
 
@@ -229,7 +244,7 @@ if ! fw_running ; then
 fi
 mkdir -p "$(dirname "$saved")"
 tmp=$(mktemp "$saved.XXXXXX") || return 1
-{ echo "#!/usr/sbin/nft -f" ; echo "flush ruleset" ; $NFT list ruleset ; } > "$tmp"
+{ echo "#!/usr/sbin/nft -f" ; echo "flush ruleset" ; rules_list ; } > "$tmp"
 if ! $NFT -c -f "$tmp" ; then #Salvo solo se nft lo rilegge
 	rm -f "$tmp"
 	color_text "red" "${SAVE_FAILED:-ERRORE: nft non riesce a rileggere le regole, $saved non è stato cambiato.}" ; return 1

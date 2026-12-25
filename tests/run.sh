@@ -549,6 +549,67 @@ check "export e import: torna la configurazione di prima" cmp "$C/prima_import" 
 check "stop: firewall aperto" json fermo.json 'd["running"] is False and d["pending"] is None'
 check "reset dopo apply: firewall aperto, niente in prova" json fermo2.json 'd["running"] is False and d["pending"] is None'
 
+echo "== Limiti contro i flood"
+prepare dos; C=$W/dos; set_conf dos WANIF "v0 v0"; set_conf dos LANIF lan0; set_conf dos DMZIF dmz0
+mkdir "$C/bin"; printf '#!/bin/bash\nexit 0\n' | tee "$C/bin/systemd-run" > "$C/bin/systemctl"; chmod +x "$C"/bin/*
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH"
+F=etc/firewallo/firewallo.conf
+ctl() { usr/sbin/firewallo-ctl "$@"; }
+no() { ctl "$@" > no.out 2>&1; echo "$?" >> no.rc; }
+start() { bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; }
+fuori() { nsenter -t $P -n "$@"; }
+ricevuti() { sed -nE 's/.* ([0-9]+) received.*/\1/p'; }
+unshare -n sleep 60 & P=$!; sleep 0.3
+ip link set lo up; ip link add v0 type veth peer name v1 netns $P
+ip addr add 10.9.0.1/24 dev v0; ip addr add fd00::1/64 dev v0 nodad; ip link set v0 up
+fuori sh -c 'ip addr add 10.9.0.2/24 dev v1; ip addr add fd00::2/64 dev v1 nodad; ip link set v1 up; ip link set lo up'; sleep 0.3
+sed -i 's/^UDPPORT=.*/UDPPORT="5000"/; s/^TCPPORT=.*/TCPPORT="80"/' etc/firewallo/filter/wan2fw
+printf '\n$NFT "add rule inet filter fw2wan meta l4proto { icmp, ipv6-icmp } accept"\n' >> etc/firewallo/filter/fw2wan
+start; nft list ruleset > spento; ctl --json dos > spento.json
+fuori ping -q -c 60 -i 0.002 -W1 10.9.0.1 | ricevuti > ping_spento
+cp $F conf1; no dos set syn-src=0; no dos set syn-src=5 'udp-dst=5;x'; no dos set boh=5; no dos set; cmp $F conf1 && echo si > intatto
+cp $F conf1; echo '  DOS_IP_DST=(1 2)' >> $F; cp $F conf2; no --json dos set ip-dst=5; no --json dos set syn-src=5 ip-dst=5; cmp $F conf2 && echo si > intatto2; cp conf1 $F
+ctl --json dos set syn-src=20/30 udp-src=20/40 icmp-src=5/10 icmp-dst=500 tcp-dst=100000 ip-src=100000 > messo.json; grep ^DOS_ $F > scritto
+ctl --json dos > attesa.json
+start; ctl --json dos > acceso.json; nft list ruleset > acceso
+fuori ping -q -c 60 -i 0.002 -W1 10.9.0.1 | ricevuti > ping4; fuori ping -q -c 60 -i 0.002 -W1 fd00::1 | ricevuti > ping6
+sleep 1; ping -q -c 60 -i 0.002 -W1 10.9.0.2 | ricevuti > ping_da_dentro
+fuori python3 -I -c '
+import socket
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+for i in range(400): u.sendto(b"x", ("10.9.0.1", 5000))
+for i in range(200):
+    s = socket.socket(); s.setblocking(False); s.connect_ex(("10.9.0.1", 80)); s.close()'
+ctl --json dos > dopo.json; ctl dos > elenco; nft list ruleset > contati
+ctl save > /dev/null 2>&1; ctl --json status > status.json
+fuori ping -q -c 5 -i 0.01 -W1 10.9.0.1 > /dev/null; ctl --json status > status2.json; ctl --json apply > apply.json; ctl --json rollback > rollback.json
+nft list ruleset > tornate
+ctl dos set syn-src=off udp-src=off icmp-src=off icmp-dst=off tcp-dst=off ip-src=off > /dev/null; start; nft list ruleset > rispento
+echo 'DOS_UDP_SRC="tanti"' >> $F; start; cp start.out sbagliato; ctl --json dos > sbagliato.json; ctl --json status > sbagliato_status.json
+kill $P
+A
+( cd "$C" && timeout 60 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
+djson() { json "$1" "(lambda L:$2)({x['type']+'-'+x['by']:x for x in d['limits']})"; }
+tra() { [ "$(cat "$C/$1")" -ge "$2" ] && [ "$(cat "$C/$1")" -le "$3" ]; }
+check "flood: spenti di serie, nessuna catena in più" bash -c "! grep -q dos '$C/spento' && [ \$(cat '$C/ping_spento') = 60 ]"
+check "dos: elenco di tutti e 10 i limiti, spenti" djson spento.json 'len(L)==10 and all(x["rate"] is None and x["loaded"] and x["packets"] is None for x in L.values())'
+check "dos set: valori sbagliati, uscita 2 e file intatto" bash -c "[ \"\$(head -4 '$C/no.rc' | tr -d '\n')\" = 2222 ] && [ -s '$C/intatto' ]"
+check "dos set: riga scritta a mano che non conosce, uscita 1 e file intatto" bash -c "[ \"\$(tail -n +5 '$C/no.rc' | tr -d '\n')\" = 11 ] && [ -s '$C/intatto2' ]"
+check "dos set: scrive firewallo.conf, senza burst è il doppio" bash -c "grep -qx 'DOS_SYN_SRC=\"20 30\"' '$C/scritto' && grep -qx 'DOS_ICMP_DST=\"500 1000\"' '$C/scritto' && [ \$(wc -l < '$C/scritto') = 6 ]"
+check "dos: prima di apply dice che non è caricato" djson attesa.json 'L["syn-src"]["rate"]==20 and not L["syn-src"]["loaded"]'
+check "dos: dopo il caricamento tutti attivi, a zero" djson acceso.json 'all(x["loaded"] for x in L.values()) and L["syn-src"]["packets"]==0 and L["syn-dst"]["packets"] is None'
+check "ping flood IPv4: passa il burst, il resto no" tra ping4 10 20
+check "ping flood IPv6: passa il burst, il resto no" tra ping6 10 20
+check "risposte ai ping partiti da dentro: non contano" tra ping_da_dentro 60 60
+check "flood SYN, UDP e ICMP: scartati e contati" djson dopo.json 'L["syn-src"]["packets"]>=100 and L["udp-src"]["packets"]>=300 and L["icmp-src"]["packets"]>=80 and L["ip-src"]["packets"]==0'
+check "dos senza --json: limite e pacchetti scartati" grep -qE '^syn-src +20/30 .* [0-9]+$' "$C/elenco"
+check "save: gli indirizzi contati non finiscono nelle regole salvate" bash -c "grep -q 'elements' '$C/contati' && grep -q dos_syn_src4 '$C/var/lib/firewallo/rules.nft' && ! grep -q elements '$C/var/lib/firewallo/rules.nft'"
+check "status: salvate, anche se gli indirizzi contati cambiano" json status2.json 'd["saved"] is True'
+check "apply e rollback con i limiti accesi" bash -c "grep -q '\"ok\":true' '$C/apply.json' && grep -q '\"ok\":true' '$C/rollback.json' && grep -q '@dos_syn_src4' '$C/tornate'"
+check "dos set off: niente resta" bash -c "! grep -q dos '$C/rispento'"
+check "limite scritto male a mano: saltato e detto, il firewall parte" bash -c "grep -q 'WRONG RULE SKIPPED: DOS_UDP_SRC' '$C/sbagliato' && grep -q '\"running\":true' '$C/sbagliato_status.json'"
+
 echo "== firewallo-ctl apply, confirm, rollback, save"
 # systemd qui non c'è: systemd-run finto aspetta 3 secondi (o fallisce, se esiste il file "rotto") e systemctl stop lo ferma
 prepare apply; C=$W/apply; mkdir "$C/bin"

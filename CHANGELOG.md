@@ -37,6 +37,10 @@ The release notes on GitHub are taken from here.
   **From the DMZ to the LAN or the VPN, and from the WAN inwards, they are closed unless a rule opens them**, for example
   `firewallo-ctl add dmz2lan rule "icmp type echo-request accept"`. Pings to the firewall itself and ICMP errors work as before.
 - Logs in the menu: `live` shows the last 20 lines of the chosen chain and then the new ones; `dnserv` is in the list.
+- Flood limits for traffic from the WAN: SYN, UDP, TCP, ICMP and all IP, for each source and each destination address. **They are off
+  until you set them**, for example `firewallo-ctl dos set syn-src=50/100` (50 packets per second, burst of 100), then `apply`.
+  They also cover pings and connections already open, but not the replies to connections opened from the inside. A VPN whose peer connects
+  from the WAN counts as UDP: do not set `udp-src` too low. `firewallo-ctl dos` shows what was dropped; in the logs it is `DOS_SYN_SRC` and so on.
 - Spoofed addresses are dropped: a packet from the WAN with an address that is routed to the LAN or the DMZ, or from the DMZ with one
   routed to the LAN (`SPOOF_DROP` in the logs). To turn it off, write `$NFT "flush chain inet filter antispoof"` in `filter/fw2fw`.
 - Packets that belong to no connection (`ct state invalid`) are dropped before the zone rules (`INVALID_DROP` in the logs).
