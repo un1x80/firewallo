@@ -129,7 +129,7 @@ ips_status () {
 ips_on || return 0
 case "$(suricata_state)" in
 	active|reloading) ;;
-	activating) color_text "yellow" "${IPS_STARTING:-IPS: Suricata sta caricando le firme, intanto il traffico passa senza controllo.}" ;;
+	activating|deactivating) color_text "yellow" "${IPS_STARTING:-IPS: Suricata sta caricando le firme, intanto il traffico passa senza controllo.}" ;;
 	*) color_text "red" "${IPS_DOWN:-IPS: Suricata è fermo, il traffico passa senza controllo.}" ;;
 esac
 [ -s "$IPS_RULES" ] || color_text "red" "${IPS_NO_RULES:-IPS: mancano le firme: firewallo-ctl ips update}"
