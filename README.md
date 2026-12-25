@@ -35,6 +35,7 @@ Firewallo does not turn on IPv6 forwarding: set it yourself if the firewall has 
 
 📌All DNS traffic (tcp/udp port 53) is allowed only to the root servers and to the DNS servers explicitly defined in the configuration file.
 Any other DNS requests to unspecified servers are blocked by default.
+DNS is never accepted from the WAN. A DNS server in the LAN is reachable from the DMZ only if you open port 53 in `dmz2lan`.
 
 📌The following ports are allowed from LAN to WAN:
 

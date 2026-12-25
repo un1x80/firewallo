@@ -29,6 +29,14 @@ The release notes on GitHub are taken from here.
   else, enable it again: the two can run together. A customized `/etc/suricata/suricata.yaml` is kept but no longer used.
 - Default configuration: the DMZ can no longer reach the LAN on ports 80 and 443. On upgrade this also applies to you if you
   never changed `/etc/firewallo/filter/dmz2lan`: if you need those ports, put them back in `TCPPORT`.
+- Default configuration: SSH to the firewall is no longer open from the DMZ. On upgrade this also applies to you if you never
+  changed `/etc/firewallo/filter/dmz2fw`, from the next `start`: **if you manage the firewall from the DMZ, put 22 back in `TCPPORT`.**
+- The rules that allow the DNS servers in `firewallo.conf` and the root servers no longer apply to traffic from the WAN, nor from
+  interfaces that are in no zone. **If the DMZ uses a DNS server in the LAN, open port 53 in `dmz2lan`** (`TCPPORT` and `UDPPORT`).
+- Spoofed addresses are dropped: a packet from the WAN with an address that is routed to the LAN or the DMZ, or from the DMZ with one
+  routed to the LAN (`SPOOF_DROP` in the logs). To turn it off, write `$NFT "flush chain inet filter antispoof"` in `filter/fw2fw`.
+- Packets that belong to no connection (`ct state invalid`) are dropped before the zone rules (`INVALID_DROP` in the logs).
+- Logs of dropped packets, port scans and pings are limited to 10 per second for each rule, so an attack cannot fill the disk.
 - New command `firewallo-ctl` for scripts, without the menu: it does everything the menu
   does (rules, ports, NAT, DPI, configuration files, logs, backup), with `--json`. After `apply` the previous rules come back by themselves unless
   you `confirm` within 60 seconds. See `man firewallo-ctl`.

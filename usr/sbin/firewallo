@@ -166,7 +166,7 @@ log_filter () {
           "dmz2fw" "dmz2lan" "dmz2wan" "dmz2vpns" "dmz2dmz"  	\
 		  "state" "icmp_good" "bad_tcp_flags" "nothing"			\
 		  "POSTROUTING" "PREROUTING" "DROP" "OUTPUT_DROP"       \
-          "INPUT_DROP" "FORWARD_DROP" "EXIT")
+          "INPUT_DROP" "FORWARD_DROP" "INVALID_DROP" "SPOOF_DROP" "EXIT")
 
     
     select opt in "${MENU[@]}"; do

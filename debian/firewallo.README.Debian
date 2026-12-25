@@ -7,7 +7,7 @@ This project was born in 2003 for personal use. If you think this is interesting
 
 1. Run `firewallo` as root.
 2. `conf`: put your network interfaces in the right zone. Check that the one you connect from is in `LANIF`.
-3. `filter`: open the ports you need. By default SSH to the firewall is allowed from the LAN and the DMZ.
+3. `filter`: open the ports you need. By default SSH to the firewall is allowed from the LAN only.
 4. `start`: loads the rules. Wrong rules are skipped and shown on screen.
 5. `saveconf`: loads the same rules at boot. Without it nothing is loaded at boot.
 

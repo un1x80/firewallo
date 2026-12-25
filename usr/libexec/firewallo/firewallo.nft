@@ -89,6 +89,9 @@ echo "_______________________"
 
 
 
+#Limite dei log che chiunque può provocare da fuori: vale solo per la scrittura, il pacchetto fa la stessa fine
+LOG_LIMIT="limit rate 10/second burst 50 packets"
+
 start () {
 #Attribuzione delle interfacce
 echo "### $ORARIO Start Firewall"
@@ -189,6 +192,31 @@ togli_catene_vuote
 command /usr/sbin/nft -f $FILEREGOLE
 }
 
+#Scarta chi arriva da una zona fingendo un indirizzo di una zona più fidata: dalla WAN un indirizzo che sta
+#in LAN o DMZ, dalla DMZ uno che sta in LAN. Decide la tabella di routing, non LANRANGE.
+#Le VPN non contano: con wg-quick anche i pacchetti del peer, che arrivano dalla WAN, hanno la rotta sul tunnel.
+antispoof () {
+$NFT "add chain inet filter antispoof { type filter hook prerouting priority -160; policy accept; }"
+antispoof_da "${WANIF[*]}" "${LANIF[*]} ${DMZIF[*]}"
+antispoof_da "${DMZIF[*]}" "${LANIF[*]}"
+}
+antispoof_da () { # interfacce_da interfacce_fidate
+local da i src fidate
+for da in $1 ; do
+	fidate=""
+	for i in $2 ; do
+		#Un'interfaccia messa in due zone non si controlla contro se stessa
+		[[ " $1 " == *" $i "* || "$fidate" == *"\"$i\""* ]] || fidate="$fidate${fidate:+, }\"$i\""
+	done
+	[ "$fidate" = "" ] && continue
+	#Gli indirizzi fe80:: ci sono su ogni interfaccia: la rotta non dice da dove arrivano
+	for src in "meta nfproto ipv4" "ip6 saddr != fe80::/10" ; do
+	$NFT "add rule inet filter antispoof iifname $da $src fib saddr oifname { $fidate } $LOG_LIMIT log prefix \"SPOOF_DROP : \" flags all"
+	$NFT "add rule inet filter antispoof iifname $da $src fib saddr oifname { $fidate } counter drop"
+	done
+done
+}
+
 #Toglie le catene senza regole e i salti che ci portano: un pacchetto ci entrerebbe e tornerebbe indietro uguale.
 #Una catena nominata in qualsiasi altra riga (per esempio un jump scritto a mano) resta.
 togli_catene_vuote () {
@@ -222,6 +250,7 @@ $NFT "add chain inet filter OUTPUT { type filter hook output priority 0; policy 
 
 $NFT "add rule inet filter INPUT  iifname \"lo\" counter accept"
 $NFT "add rule inet filter OUTPUT oifname \"lo\" counter accept"
+antispoof
 #IPV6="no" in firewallo.conf: tutto IPv6 bloccato
 if [ "$IPV6" = "no" ] ; then
 	for CAT in INPUT FORWARD OUTPUT ; do
@@ -268,13 +297,20 @@ $NFT "add rule inet filter stato ct state related 												counter accept"
 $NFT "add rule inet filter stato ct state established 											counter accept"
 fi
 
-$NFT "add rule inet filter tcp_flags tcp flags fin,psh,urg / fin,syn,rst,psh,ack,urg 				log prefix \"DROP PortScanX-mas:\" 			counter drop "
-$NFT "add rule inet filter tcp_flags tcp flags fin,syn,rst,ack,urg / fin,syn,rst,psh,ack,urg 		log prefix \"DROP PortScanX-mas:\" 			counter drop"
-$NFT "add rule inet filter tcp_flags tcp flags fin,syn,rst,psh,ack,urg / fin,syn,rst,psh,ack,urg 	log prefix \"DROP PortScanX-mas:\" 			counter drop"
-$NFT "add rule inet filter tcp_flags tcp flags fin / fin,syn,rst,psh,ack,urg 						log prefix \"DROP PortScan:\" 				counter drop"
-$NFT "add rule inet filter tcp_flags tcp flags syn,rst / syn,rst 									log prefix \"DROP PortScanX-mas:\" 			counter drop"
-$NFT "add rule inet filter tcp_flags tcp flags fin,syn / fin,syn 									log prefix \"DROP PortScanX-mas:\" 			counter drop"
-$NFT "add rule inet filter tcp_flags tcp flags 0x0 / fin,syn,rst,psh,ack,urg 						log prefix \"DROP PortScanX-mas:\" 			counter drop"
+$NFT "add rule inet filter tcp_flags tcp flags fin,psh,urg / fin,syn,rst,psh,ack,urg $LOG_LIMIT log prefix \"DROP PortScanX-mas:\""
+$NFT "add rule inet filter tcp_flags tcp flags fin,psh,urg / fin,syn,rst,psh,ack,urg counter drop"
+$NFT "add rule inet filter tcp_flags tcp flags fin,syn,rst,ack,urg / fin,syn,rst,psh,ack,urg $LOG_LIMIT log prefix \"DROP PortScanX-mas:\""
+$NFT "add rule inet filter tcp_flags tcp flags fin,syn,rst,ack,urg / fin,syn,rst,psh,ack,urg counter drop"
+$NFT "add rule inet filter tcp_flags tcp flags fin,syn,rst,psh,ack,urg / fin,syn,rst,psh,ack,urg $LOG_LIMIT log prefix \"DROP PortScanX-mas:\""
+$NFT "add rule inet filter tcp_flags tcp flags fin,syn,rst,psh,ack,urg / fin,syn,rst,psh,ack,urg counter drop"
+$NFT "add rule inet filter tcp_flags tcp flags fin / fin,syn,rst,psh,ack,urg $LOG_LIMIT log prefix \"DROP PortScan:\""
+$NFT "add rule inet filter tcp_flags tcp flags fin / fin,syn,rst,psh,ack,urg counter drop"
+$NFT "add rule inet filter tcp_flags tcp flags syn,rst / syn,rst $LOG_LIMIT log prefix \"DROP PortScanX-mas:\""
+$NFT "add rule inet filter tcp_flags tcp flags syn,rst / syn,rst counter drop"
+$NFT "add rule inet filter tcp_flags tcp flags fin,syn / fin,syn $LOG_LIMIT log prefix \"DROP PortScanX-mas:\""
+$NFT "add rule inet filter tcp_flags tcp flags fin,syn / fin,syn counter drop"
+$NFT "add rule inet filter tcp_flags tcp flags 0x0 / fin,syn,rst,psh,ack,urg $LOG_LIMIT log prefix \"DROP PortScanX-mas:\""
+$NFT "add rule inet filter tcp_flags tcp flags 0x0 / fin,syn,rst,psh,ack,urg counter drop"
 
 $NFT "add rule inet filter dnserv ip saddr $LO  tcp dport 53										log prefix \"ACCEPT dnserv $LO :\" 			counter accept"
 $NFT "add rule inet filter dnserv ip daddr $LO  tcp dport 53										log prefix \"ACCEPT dnserv $LO :\" 			counter accept"
@@ -308,17 +344,21 @@ done
 ICMPaccept="destination-unreachable source-quench time-exceeded parameter-problem"
 
 for ICMP in $ICMPaccept ; do
-$NFT "add rule inet filter icmp_good icmp type $ICMP   										log prefix \"ACCEPT icmp_good :\" 				counter accept" 
+$NFT "add rule inet filter icmp_good icmp type $ICMP $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
+$NFT "add rule inet filter icmp_good icmp type $ICMP counter accept" 
 done
 
-$NFT "add rule inet filter icmp_good icmp type echo-request   								log prefix \"ACCEPT icmp_good :\" 				counter accept"
-$NFT "add rule inet filter icmp_good icmp type echo-reply    									log prefix \"ACCEPT icmp_good :\" 				counter accept"
+$NFT "add rule inet filter icmp_good icmp type echo-request $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
+$NFT "add rule inet filter icmp_good icmp type echo-request counter accept"
+$NFT "add rule inet filter icmp_good icmp type echo-reply $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
+$NFT "add rule inet filter icmp_good icmp type echo-reply counter accept"
 #limit rate 90/minute burst 5 packets counter accept
 
 #IPv6 non funziona senza questi: errori, MTU, e i messaggi con cui trova i vicini e il router (solo dalla stessa rete, hoplimit 255)
 $NFT "add rule inet filter icmp_good icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } ip6 hoplimit 255 counter accept"
 $NFT "add rule inet filter icmp_good icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr { ::, fe80::/10 } counter accept"
-$NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, echo-reply } log prefix \"ACCEPT icmp_good :\" counter accept"
+$NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, echo-reply } $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
+$NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, echo-reply } counter accept"
 #Indirizzo IPv6 dal provider (DHCPv6)
 for wanifs in ${WANIF[*]} ; do
 $NFT "add rule inet filter INPUT iifname $wanifs ip6 saddr fe80::/10 udp sport 547 udp dport 546 counter accept"
@@ -329,7 +369,18 @@ done
 #FILTER CHAINS ATTRIBUTION IN FORWARD
 #$NFT "add rule inet filter FORWARD counter jump dpi"			###
 $NFT "add rule inet filter FORWARD counter jump stato"		###
-$NFT "add rule inet filter FORWARD counter jump dnserv"		###
+#Pacchetti che non appartengono a nessuna connessione
+$NFT "add rule inet filter FORWARD ct state invalid $LOG_LIMIT log prefix \"INVALID_DROP : \" flags all"
+$NFT "add rule inet filter FORWARD ct state invalid counter drop"
+#DNS da LAN, DMZ e VPN, mai dalla WAN. Dalla DMZ solo verso WAN e DMZ: per un DNS in LAN si apre la 53 in dmz2lan
+for i in ${LANIF[*]} $VPNIF ; do
+$NFT "add rule inet filter FORWARD iifname $i counter jump dnserv"
+done
+for dmzifs in ${DMZIF[*]} ; do
+	for i in ${WANIF[*]} ${DMZIF[*]} ; do
+	$NFT "add rule inet filter FORWARD iifname $dmzifs oifname $i counter jump dnserv"
+	done
+done
 $NFT "add rule inet filter FORWARD counter jump icmp_good"	###
 $NFT "add rule inet filter FORWARD counter jump tcp_flags"	###
 $NFT "add rule inet filter FORWARD iifname \"lo\" log prefix \"ACCEPTED FORWARD localhost : \" 	counter accept" ### Fire 2 All forward
@@ -385,7 +436,11 @@ $NFT "add rule inet filter FORWARD iifname \"lo\" log prefix \"ACCEPTED FORWARD 
 
 #FILTER CHAINS ATTRIBUTION IN INPUT
     $NFT "add rule inet filter INPUT 	counter jump stato"
-    $NFT "add rule inet filter INPUT  counter jump dnserv"
+    $NFT "add rule inet filter INPUT ct state invalid $LOG_LIMIT log prefix \"INVALID_DROP : \" flags all"
+    $NFT "add rule inet filter INPUT ct state invalid counter drop"
+    for i in ${LANIF[*]} ${DMZIF[*]} $VPNIF ; do
+	$NFT "add rule inet filter INPUT iifname $i counter jump dnserv"
+    done
     $NFT "add rule inet filter INPUT 	counter jump icmp_good"
     $NFT "add rule inet filter INPUT 	counter jump tcp_flags"
     $NFT "add rule inet filter INPUT iifname \"lo\" log prefix \"ACCEPT INPUT localhost : \" 	counter accept"
@@ -468,9 +523,9 @@ fi
 esegui $DIRBIN/filter/set.filter "$DIRCONF/filter/$CAT0" "$DIRCONF/firewallo.conf" "$CAT0"
 done
 ###LOG DROP BY POLICY
-$NFT "add rule inet filter INPUT 		log prefix \"INPUT_DROP : \" 	flags all"
-$NFT "add rule inet filter FORWARD 	log prefix \"FORWARD_DROP : \" 	flags all"
-$NFT "add rule inet filter OUTPUT 	log prefix \"OUTPUT_DROP : \" 	flags all"
+$NFT "add rule inet filter INPUT $LOG_LIMIT log prefix \"INPUT_DROP : \" 	flags all"
+$NFT "add rule inet filter FORWARD $LOG_LIMIT log prefix \"FORWARD_DROP : \" 	flags all"
+$NFT "add rule inet filter OUTPUT $LOG_LIMIT log prefix \"OUTPUT_DROP : \" 	flags all"
 ###LOG DROP BY POLICY
 carica_regole
 if [ "$?" != "0" ] ; then

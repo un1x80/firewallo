@@ -131,6 +131,61 @@ A
 done
 set_conf ipv6no IPV6 no
 load ipv6 nft & load ipv6no nft &
+# zone: pacchetti veri, anche falsificati, da WAN, LAN e DMZ. ascolta.py scrive "chi porta mittente" di quello che arriva
+prepare zone; set_conf zone LANIF eth0; set_conf zone WANIF eth1; set_conf zone DMZIF eth2; set_conf zone DNS2 10.0.1.2
+sed -i 's/^TCPPORT=.*/TCPPORT="22 80"/' "$W/zone/etc/firewallo/filter/wan2fw"
+sed -i 's/^UDPPORT=.*/UDPPORT="700"/' "$W/zone/etc/firewallo/filter/"{wan2fw,dmz2fw,lan2fw}
+cat > "$W/zone/after.sh" <<'A'
+command -v ip >/dev/null && command -v python3 >/dev/null || exit 0
+for z in 1 2 3; do unshare -n sleep 60 & N[z]=$!; done; sleep 0.5
+in_() { local z=$1; shift; nsenter --net=/proc/${N[z]}/ns/net "$@"; }
+sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 net.ipv6.conf.all.forwarding=1 net.ipv6.conf.default.accept_dad=0
+ip link set lo up
+for z in 1 2 3; do
+    i=eth$((z-1)); ip link add $i type veth peer name c0 netns ${N[z]}
+    ip addr add 10.0.$z.1/24 dev $i; ip addr add fd00:$z::1/64 dev $i nodad; ip link set $i up
+    in_ $z ip link set lo up; in_ $z ip addr add 10.0.$z.2/24 dev c0; in_ $z ip addr add fd00:$z::2/64 dev c0 nodad
+    in_ $z ip link set c0 up; in_ $z ip route add default via 10.0.$z.1; in_ $z ip -6 route add default via fd00:$z::1
+done
+ip route add default via 10.0.2.2
+# in WAN: 8.8.8.8 e gli indirizzi falsi di una macchina della LAN e di una della DMZ
+for a in 8.8.8.8/32 10.0.1.9/32 10.0.3.9/32; do in_ 2 ip addr add $a dev lo; done; in_ 2 ip addr add fd00:1::9/128 dev lo nodad
+in_ 3 ip addr add 10.0.1.9/32 dev lo
+cat > ascolta.py <<'P'
+import select,socket,sys,time
+S=[]
+for p in (53,700):
+    s=socket.socket(socket.AF_INET6,socket.SOCK_DGRAM); s.bind(("::",p)); S.append(s)
+end=time.time()+6
+while time.time()<end:
+    for s in select.select(S,[],[],.2)[0]: print(sys.argv[1],s.getsockname()[1],s.recvfrom(99)[0].decode(),flush=True)
+P
+cat > manda.py <<'P'
+import socket,sys
+nome,src,dst,porta=sys.argv[1:]
+s=socket.socket(socket.AF_INET6 if ":" in dst else socket.AF_INET,socket.SOCK_DGRAM); s.bind((src,0)); s.sendto(nome.encode(),(dst,int(porta)))
+P
+cat > ack.py <<'P'
+import socket,struct # SYN/ACK mai chiesto: per conntrack non è di nessuna connessione
+def ck(b): t=sum(struct.unpack(">%dH"%(len(b)//2),b)); t=(t>>16)+(t&65535); return ~(t+(t>>16))&65535
+a,b=map(socket.inet_aton,("10.0.2.2","10.0.2.1"))
+h=lambda c: struct.pack(">HHIIBBHHH",4444,80,1,1,80,18,1000,c,0)
+s=socket.socket(socket.AF_INET,socket.SOCK_RAW,socket.IPPROTO_TCP)
+s.sendto(h(ck(a+b+struct.pack(">BBH",0,6,20)+h(0))),("10.0.2.1",0))
+P
+python3 ascolta.py fw > a0 & A0=$!; in_ 1 python3 ascolta.py lan > a1 & A1=$!; in_ 2 python3 ascolta.py wan > a2 & A2=$!; sleep 1.5
+m() { local z=$1; shift; in_ $z python3 manda.py "$@"; }
+m 2 wan_dns_falso 8.8.8.8 10.0.2.1 53; m 2 wan_vera 10.0.2.2 10.0.2.1 700; m 2 wan_finta_lan 10.0.1.9 10.0.2.1 700
+m 2 wan_finta_dmz 10.0.3.9 10.0.2.1 700; m 2 wan_vera6 fd00:2::2 fd00:2::1 700; m 2 wan_finta_lan6 fd00:1::9 fd00:2::1 700
+m 2 wan_dns_lan 10.0.2.2 10.0.1.2 53
+m 3 dmz_vera 10.0.3.2 10.0.3.1 700; m 3 dmz_finta_lan 10.0.1.9 10.0.3.1 700
+m 3 dmz_dns_wan 10.0.3.2 8.8.8.8 53; m 3 dmz_dns_lan 10.0.3.2 10.0.1.2 53
+m 1 lan_vera 10.0.1.2 10.0.1.1 700; m 1 lan_dns_wan 10.0.1.2 8.8.8.8 53
+in_ 2 python3 ack.py
+wait $A0 $A1 $A2; cat a0 a1 a2 > arrivati
+nft list chain inet filter INPUT > input_dopo; kill ${N[*]} 2>/dev/null
+A
+load zone nft &
 # vuote: le stesse regole con e senza togli_catene_vuote; dalle prime si tolgono a mano le catene vuote
 prepare vuote
 printf '\nnft add rule inet filter lan2lan sbagliata\n' >> "$W/vuote/etc/firewallo/filter/lan2lan"
@@ -279,6 +334,24 @@ if [ -f "$W/ipv6/traffico" ]; then
 else
     echo "  (mancano ip o python3: salto le prove con traffico IPv6)"
 fi
+echo "== Zone, DNS e indirizzi falsi"
+Z=$W/zone
+if [ -f "$Z/input_dopo" ]; then
+    arrivano() { check "$1" bash -c "[ \$(grep -cE ' $2\$' '$Z/arrivati') = $3 ]"; }
+    arrivano "traffico permesso da WAN (IPv4 e IPv6), LAN e DMZ: passa" "700 (wan_vera|wan_vera6|lan_vera|dmz_vera)" 4
+    arrivano "WAN con l'indirizzo di un DNS: bloccata" wan_dns_falso 0
+    arrivano "WAN verso un DNS in LAN: bloccata" wan_dns_lan 0
+    arrivano "WAN che finge un indirizzo di LAN o DMZ (IPv4 e IPv6): bloccata" "wan_finta_.*" 0
+    arrivano "DMZ che finge un indirizzo della LAN: bloccata" dmz_finta_lan 0
+    arrivano "DNS configurato: LAN e DMZ lo raggiungono in WAN" "53 (lan|dmz)_dns_wan" 2
+    arrivano "DMZ verso un DNS in LAN: solo se si apre dmz2lan" dmz_dns_lan 0
+    check "pacchetto di nessuna connessione: scartato" grep -qE 'ct state invalid counter packets [1-9].* drop' "$Z/input_dopo"
+else
+    echo "  (mancano ip o python3: salto le prove con pacchetti veri)"
+fi
+check "configurazione predefinita: nessuna regola saltata" hasnt 'WRONG RULE SKIPPED' "$W/default/out"
+check "SSH dalla DMZ al firewall: chiuso di fabbrica" bash -c "! grep -q dmz2fw '$W/default/rules'"
+check "log dei blocchi e dei ping sempre con un limite" bash -c "grep -q 'limit rate 10/second.*INPUT_DROP' '$W/default/rules' && ! grep -E '_DROP|DROP PortScan|icmp_good :' '$W/default/rules' | grep -v 'limit rate'"
 echo "== Salvataggio per il boot (save_rules)"
 check "nftables: il file inizia con flush ruleset" bash -c "[ \"\$(sed -n 2p '$W/vars/saved')\" = 'flush ruleset' ]"
 check "nftables: regole attive salvate, file intatto dopo lo stop" saved_ok vars 'comment "ESPLICITA"'
