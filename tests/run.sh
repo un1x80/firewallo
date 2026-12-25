@@ -586,6 +586,11 @@ ctl save > /dev/null 2>&1; ctl --json status > status.json
 fuori ping -q -c 5 -i 0.01 -W1 10.9.0.1 > /dev/null; ctl --json status > status2.json; ctl --json apply > apply.json; ctl --json rollback > rollback.json
 nft list ruleset > tornate
 ctl dos set syn-src=off udp-src=off icmp-src=off icmp-dst=off tcp-dst=off ip-src=off > /dev/null; start; nft list ruleset > rispento
+# un nft che non scrive il burst quando è 5
+ctl dos set syn-src=20/5 udp-src=20/6 > /dev/null; start; cp $F conf3
+printf '#!/bin/bash\n/usr/sbin/nft "$@" | sed "s/ burst 5 packets//"\n' > bin/nft_vecchio; chmod +x bin/nft_vecchio
+sed -i "s|^NFT=.*|NFT=\"$PWD/bin/nft_vecchio\"|" $F; ctl --json dos > vecchio.json; bin/nft_vecchio list chain inet filter dos > vecchio.nft; cp conf3 $F
+ctl dos set syn-src=off udp-src=off > /dev/null
 echo 'DOS_UDP_SRC="tanti"' >> $F; start; cp start.out sbagliato; ctl --json dos > sbagliato.json; ctl --json status > sbagliato_status.json
 kill $P
 A
@@ -608,6 +613,7 @@ check "save: gli indirizzi contati non finiscono nelle regole salvate" bash -c "
 check "status: salvate, anche se gli indirizzi contati cambiano" json status2.json 'd["saved"] is True'
 check "apply e rollback con i limiti accesi" bash -c "grep -q '\"ok\":true' '$C/apply.json' && grep -q '\"ok\":true' '$C/rollback.json' && grep -q '@dos_syn_src4' '$C/tornate'"
 check "dos set off: niente resta" bash -c "! grep -q dos '$C/rispento'"
+check "dos con un nft che non scrive il burst 5: attivo lo stesso" bash -c "grep -q 'over 20/second }' '$C/vecchio.nft' && python3 -I -c 'import json,sys; L=json.load(open(sys.argv[1]))[\"limits\"]; sys.exit(not (all(x[\"loaded\"] for x in L) and L[0][\"burst\"]==5 and L[0][\"packets\"]==0))' '$C/vecchio.json'"
 check "limite scritto male a mano: saltato e detto, il firewall parte" bash -c "grep -q 'WRONG RULE SKIPPED: DOS_UDP_SRC' '$C/sbagliato' && grep -q '\"running\":true' '$C/sbagliato_status.json'"
 
 echo "== firewallo-ctl apply, confirm, rollback, save"

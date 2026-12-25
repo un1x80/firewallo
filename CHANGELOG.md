@@ -40,7 +40,9 @@ The release notes on GitHub are taken from here.
 - Flood limits for traffic from the WAN: SYN, UDP, TCP, ICMP and all IP, for each source and each destination address. **They are off
   until you set them**, for example `firewallo-ctl dos set syn-src=50/100` (50 packets per second, burst of 100), then `apply`.
   They also cover pings and connections already open, but not the replies to connections opened from the inside. A VPN whose peer connects
-  from the WAN counts as UDP: do not set `udp-src` too low. `firewallo-ctl dos` shows what was dropped; in the logs it is `DOS_SYN_SRC` and so on.
+  from the WAN counts as UDP: do not set `udp-src` too low. **`src` limits do not stop floods from forged addresses; `dst` limits do, but
+  they also drop good traffic while the flood lasts: set them well above your normal traffic.** See `man firewallo-ctl`.
+  `firewallo-ctl dos` shows what was dropped; in the logs it is `DOS_SYN_SRC` and so on.
 - Spoofed addresses are dropped: a packet from the WAN with an address that is routed to the LAN or the DMZ, or from the DMZ with one
   routed to the LAN (`SPOOF_DROP` in the logs). To turn it off, write `$NFT "flush chain inet filter antispoof"` in `filter/fw2fw`.
 - Packets that belong to no connection (`ct state invalid`) are dropped before the zone rules (`INVALID_DROP` in the logs).

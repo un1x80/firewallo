@@ -56,6 +56,8 @@ usage: firewallo-ctl [--json] <command>
   dos set <syn|udp|tcp|icmp|ip>-<src|dst>=<packets per second>[/<burst>] ...
                   limit for each source (src) or destination (dst) address, e.g. dos set syn-src=50/100
                   without a burst it is twice the limit; dos set syn-src=off removes it
+                  src does not stop floods from forged addresses; dst drops good traffic
+                  too while a flood lasts, set it well above the normal traffic
   apply [seconds] load the rules in the configuration files; without a confirm within
                   60 seconds (10-3600) the previous rules come back
   confirm         keep the rules loaded by apply
@@ -434,8 +436,9 @@ if [ $# = 0 ] ; then
 			var="DOS_${tipo}_$verso" ; val=${!var} ; chain="dos_${tipo,,}_${verso,,}" ; loaded="" ; packets=null ; bytes=null
 			[[ "$val" =~ ^[1-9][0-9]{0,6}\ [1-9][0-9]{0,6}$ ]] || val=""
 			#Quello che c'è davvero in nft: può essere diverso dal file finché non si fa apply
-			if [[ "$set" =~ @${chain}4\ \{[^\}]*over\ ([0-9]+)/second\ burst\ ([0-9]+)\ packets ]] ; then
-				loaded="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
+			#Un nft più vecchio può non scrivere il burst quando è 5, il suo valore predefinito
+			if [[ "$set" =~ @${chain}4\ \{[^\}]*over\ ([0-9]+)/second(\ burst\ ([0-9]+)\ packets)? ]] ; then
+				loaded="${BASH_REMATCH[1]} ${BASH_REMATCH[3]:-5}"
 				if [[ "$($NFT list chain inet filter "$chain" 2>/dev/null)" =~ counter\ packets\ ([0-9]+)\ bytes\ ([0-9]+)\ drop ]] ; then
 					packets=${BASH_REMATCH[1]} ; bytes=${BASH_REMATCH[2]}
 				fi

@@ -96,6 +96,35 @@ is given
 .BR dpi " " block | unblock " \fIservice\fR"
 effective at once, without
 .B apply
+.SS Flood limits
+Limits for the traffic that comes from the WAN, off until they are set. They also count pings and connections already open,
+not the replies to connections opened from the inside.
+.TP
+.B dos
+the limits, and the packets they dropped since the last
+.B apply
+.TP
+.BR "dos set" " \fItype\fR" \- "\fIside\fR" = "\fIrate\fR[" / "\fIburst\fR] ..."
+.I type
+is syn, udp, tcp, icmp or ip;
+.I side
+is src, for each source address, or dst, for each destination address;
+.I rate
+is in packets per second. Without a burst it is twice the rate. For example
+.B firewallo\-ctl dos set syn\-src=50/100 icmp\-src=20
+.TP
+.BR "dos set" " \fItype\fR" \- "\fIside\fR" =off
+remove a limit
+.PP
+.B src
+stops a few hosts that insist. It does not stop a flood from forged addresses: each packet seems to come from a different host, and
+when 65535 addresses are being counted the new ones pass without a limit.
+.PP
+.B dst
+also works against forged addresses, but it cannot tell good traffic from bad: while the flood lasts, good connections to that address
+are dropped too. Set it well above the busiest normal traffic.
+.PP
+A VPN whose peer connects from the WAN counts as UDP. No limit helps when the line itself is full: only the provider can.
 .SS Configuration
 .TP
 .B conf
