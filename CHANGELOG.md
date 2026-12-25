@@ -37,6 +37,10 @@ The release notes on GitHub are taken from here.
   **From the DMZ to the LAN or the VPN, and from the WAN inwards, they are closed unless a rule opens them**, for example
   `firewallo-ctl add dmz2lan rule "icmp type echo-request accept"`. Pings to the firewall itself and ICMP errors work as before.
 - Logs in the menu: `live` shows the last 20 lines of the chosen chain and then the new ones; `dnserv` is in the list.
+- **IPS (experimental), by zone.** Suricata checks the connections of the zones you choose against the Emerging Threats Open signatures:
+  `firewallo-ctl ips update`, `ips zone wan2dmz lan2wan on`, `ips alert`, then `apply`. It is off until you turn it on. `alert` only reports;
+  `block` also blocks the serious and reliable signatures: **use `alert` first and look at `ips alerts`**. It uses the Suricata of the DPI,
+  and about 500 MB of memory, 800 when the signatures change. With the IPS on, the sites blocked by the DPI are tied to the source networks of the DPI rules.
 - Flood limits for traffic from the WAN: SYN, UDP, TCP, ICMP and all IP, for each source and each destination address. **They are off
   until you set them**, for example `firewallo-ctl dos set syn-src=50/100` (50 packets per second, burst of 100), then `apply`.
   They also cover pings and connections already open, but not the replies to connections opened from the inside. A VPN whose peer connects

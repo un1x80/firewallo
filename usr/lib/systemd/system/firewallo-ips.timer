@@ -1,0 +1,12 @@
+[Unit]
+Description=Signatures and addresses of the Firewallo IPS
+Documentation=man:firewallo-ctl(8)
+
+# New signatures once a day; the addresses to protect are checked each time, because the one on the WAN can change
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

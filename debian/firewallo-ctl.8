@@ -96,6 +96,43 @@ is given
 .BR dpi " " block | unblock " \fIservice\fR"
 effective at once, without
 .B apply
+.SS IPS (experimental)
+Suricata checks the connections of the zones you choose against the Emerging Threats Open signatures. Off until it is set.
+It needs suricata and suricata\-update, and about 500 MB of memory, 800 when the signatures change.
+.TP
+.B ips
+mode, zones, signatures
+.TP
+.B ips update
+download the signatures. With the IPS on it happens once a day by itself; signatures that Suricata refuses are not used
+.TP
+.B ips alert
+report the attacks, block nothing. Start from here, and look at
+.B ips alerts
+for some days
+.TP
+.B ips block
+block the signatures that their authors call serious and reliable, report the others
+.TP
+.B ips off
+.TP
+.BR "ips zone" " \fIzone\fR ... " on | off
+connections to check, by the zone that opens them: with wan2dmz, those opened from the WAN to the DMZ, replies included.
+Only what the firewall accepts is checked. One mode for all the zones
+.TP
+.BR "ips alerts" " [" 1h | 1d | 1w ]
+attacks seen. X: blocked; !: would be blocked by
+.B ips block
+.TP
+.BR "ips ignore" " \fIsid\fR [\fItext\fR]"
+.TP
+.BR "ips unignore" " \fIsid\fR"
+stop using a signature that gives false alarms, or use it again
+.PP
+The zones, and turning the IPS on or off, need
+.BR apply ;
+the rest is effective at once. While Suricata is stopped or starting the traffic passes unchecked. In encrypted
+connections it sees the name of the site, not the content.
 .SS Flood limits
 Limits for the traffic that comes from the WAN, off until they are set. They also count pings and connections already open,
 not the replies to connections opened from the inside.

@@ -1,0 +1,11 @@
+#!/bin/bash
+# Avvia Suricata per firewallo-suricata.service. Con l'IPS usa la configurazione scritta da ips.lib, altrimenti quella del DPI.
+source /usr/share/firewallo/lib/firewallo.lib
+conf=$SURICATA_YAML
+if ips_configured ; then
+	#Gli indirizzi possono essere cambiati dall'ultima volta. Se non si riesce a riscriverle, le regole di prima vanno bene
+	ips_build && ips_install
+	[ ! -s "$IPS_DIR/active/suricata.yaml" ] || conf="$IPS_DIR/active/suricata.yaml"
+fi
+echo "$conf" > "$SURICATA_RUN"
+exec /usr/bin/suricata -D -q 0 -c "$conf" --pidfile /run/firewallo-suricata.pid

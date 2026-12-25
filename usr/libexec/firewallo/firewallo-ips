@@ -1,0 +1,230 @@
+#!/usr/bin/python3 -I
+"""Regole e avvisi dell'IPS (Suricata). Lo usano ips.lib e firewallo-ctl, non si lancia a mano.
+
+build:  dalle firme scaricate e dai blocchi del DPI scrive ips.rules, block.rules e suricata.yaml in una cartella
+alerts: riassume eve.json, una riga per firma
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+
+SID = re.compile(r'\bsid:\s*(\d+)\s*;')
+MSG = re.compile(r'\bmsg:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def campo(nome, riga):
+    m = re.search(r'\b%s (\w+)' % nome, riga)
+    return m[1] if m else ''
+
+
+def firme(percorso):
+    """Regole accese: (sid, messaggio, riga)."""
+    with open(percorso, encoding='utf-8', errors='replace') as f:
+        for riga in f:
+            if not riga.startswith(('alert ', 'drop ', 'reject ')):
+                continue
+            sid, msg = SID.search(riga), MSG.search(riga)
+            if sid and msg:
+                yield int(sid[1]), msg[1], riga
+
+
+def informativa(sid, msg, riga):
+    """Non segnala un attacco: eventi di protocollo di Suricata, notizie, indagini, firme ritirate."""
+    return 2200000 <= sid < 2300000 or campo('signature_severity', riga) == 'Informational' \
+        or re.match(r'ET (INFO|HUNTING|RETIRED)\b', msg) is not None
+
+
+def affidabile(riga):
+    """Quelle che in modo block bloccano: gravi, e che chi le scrive dichiara sicure."""
+    return campo('signature_severity', riga) in ('Major', 'Critical') and campo('confidence', riga) == 'High' \
+        and 'noalert' not in riga
+
+
+def leggi_ignorate(percorso):
+    try:
+        with open(percorso, encoding='utf-8', errors='replace') as f:
+            return {int(r.split()[0]) for r in f if re.match(r'\d+(\s|$)', r)}
+    except FileNotFoundError:
+        return set()
+
+
+def reti_dpi(percorso):
+    """Reti di partenza delle regole "jump dpi" di filter/dpi: i blocchi dei siti valgono solo per loro."""
+    reti = []
+    try:
+        with open(percorso, encoding='utf-8', errors='replace') as f:
+            testo = f.read().replace('\\\n', ' ')
+    except FileNotFoundError:
+        return reti
+    for riga in testo.splitlines():
+        if riga.lstrip().startswith('#') or 'jump dpi' not in riga:
+            continue
+        m = re.search(r'\bip saddr (\{[^}]*\}|\S+)', riga)
+        for r in re.split(r'[\s,]+', m[1].strip('{} ')) if m else ['any']:
+            r = 'any' if r == '0.0.0.0/0' else r
+            if r and r not in reti:
+                reti.append(r)
+    return ['any'] if 'any' in reti else reti
+
+
+def build(a):
+    reti = reti_dpi(a.dpi)
+    with open(os.path.join(a.out, 'block.rules'), 'w', encoding='utf-8') as o:
+        try:
+            with open(a.block, encoding='utf-8', errors='replace') as f:
+                righe = f.readlines()
+        except FileNotFoundError:
+            righe = []
+        for riga in righe:
+            m = re.match(r'(drop|reject|alert|pass) (\S+) any any (->|<>) any any (\(.*)', riga)
+            if not m or not reti:
+                # Senza traffico scelto nel DPI i blocchi non hanno niente a cui valere
+                if not m:
+                    o.write(riga)
+                continue
+            # Con il solo protocollo può parlare per primo il server: la regola guarda le due direzioni
+            verso = m[3] if 'tls.sni' in m[4] or 'http.host' in m[4] else '<>'
+            o.write('%s %s [%s] any %s any any %s\n' % (m[1], m[2], ','.join(reti), verso, m[4]))
+    ignorate, n, bloccano = leggi_ignorate(a.ignore), 0, 0
+    with open(os.path.join(a.out, 'ips.rules'), 'w', encoding='utf-8') as o:
+        for sid, msg, riga in firme(a.rules) if a.mode in ('alert', 'block') else ():
+            corpo = riga.split(' ', 1)[1]
+            if sid in ignorate or informativa(sid, msg, riga):
+                # Altre firme possono dipendere dal suo flowbit: resta, ma zitta
+                if 'flowbits:set' not in riga.replace(' ', ''):
+                    continue
+                if 'noalert' not in riga:
+                    corpo = SID.sub(lambda m: 'noalert; ' + m[0], corpo, count=1)
+                o.write('alert ' + corpo)
+                continue
+            n += 1
+            if affidabile(riga):
+                bloccano += 1
+                o.write(('drop ' if a.mode == 'block' else 'alert ') + corpo)
+            else:
+                o.write('alert ' + corpo)
+    with open(os.path.join(a.out, 'count'), 'w') as o:
+        o.write('%d %d\n' % (n, bloccano))
+    for nome, valore in (('home', a.home), ('mode', a.mode)):
+        with open(os.path.join(a.out, nome), 'w') as o:
+            o.write(valore + '\n')
+    with open(os.path.join(a.out, 'suricata.yaml'), 'w', encoding='utf-8') as o:
+        # Le voci scritte qui prendono il posto di quelle del file incluso
+        o.write('''%%YAML 1.1
+---
+# Scritto da firewallo-ctl ips: non modificarlo, si perde. Il resto della configurazione è nel file incluso.
+include: %s
+vars:
+  address-groups:
+    HOME_NET: "[%s]"
+    # any: la direzione la sceglie già la zona, e gli attacchi possono venire anche da una rete interna
+    EXTERNAL_NET: "any"
+    HTTP_SERVERS: "$HOME_NET"
+    SMTP_SERVERS: "$HOME_NET"
+    SQL_SERVERS: "$HOME_NET"
+    DNS_SERVERS: "$HOME_NET"
+    TELNET_SERVERS: "$HOME_NET"
+    DC_SERVERS: "$HOME_NET"
+    DNP3_SERVER: "$HOME_NET"
+    DNP3_CLIENT: "$HOME_NET"
+    MODBUS_CLIENT: "$HOME_NET"
+    MODBUS_SERVER: "$HOME_NET"
+    ENIP_CLIENT: "$HOME_NET"
+    ENIP_SERVER: "$HOME_NET"
+    AIM_SERVERS: "$EXTERNAL_NET"
+  port-groups:
+    HTTP_PORTS: "80"
+    SHELLCODE_PORTS: "!80"
+    ORACLE_PORTS: 1521
+    SSH_PORTS: 22
+    DNP3_PORTS: 20000
+    MODBUS_PORTS: 502
+    FILE_DATA_PORTS: "[$HTTP_PORTS,110,143]"
+    FTP_PORTS: 21
+    GENEVE_PORTS: 6081
+    VXLAN_PORTS: 4789
+    TEREDO_PORTS: 3544
+rule-files:
+  - %s/block.rules
+  - %s/ips.rules
+''' % (a.yaml, a.home, a.out, a.out))
+        if a.classification and os.path.exists(a.classification):
+            o.write('classification-file: %s\n' % a.classification)
+
+
+def righe_da(percorso, massimo=200 * 1024 * 1024):
+    """Le righe di un log, al più gli ultimi 200 MB."""
+    try:
+        f = open(percorso, 'rb')
+    except FileNotFoundError:
+        return
+    with f:
+        dim = f.seek(0, 2)
+        f.seek(max(0, dim - massimo))
+        if dim > massimo:
+            f.readline()
+        yield from f
+
+
+def alerts(a):
+    da = datetime.datetime.now().astimezone() - datetime.timedelta(seconds=a.since)
+    trovate = {}
+    for percorso in (a.eve + '.1', a.eve):
+        for riga in righe_da(percorso):
+            if b'"event_type":"alert"' not in riga:
+                continue
+            try:
+                e = json.loads(riga)
+                s, sid = e['alert'], int(e['alert']['signature_id'])
+                quando = datetime.datetime.strptime(e['timestamp'], '%Y-%m-%dT%H:%M:%S.%f%z')
+            except (ValueError, KeyError, TypeError):
+                continue
+            if quando < da or str(s.get('signature', '')).startswith('firewallo: '):
+                continue
+            v = trovate.setdefault(sid, {'sid': sid, 'text': s.get('signature', ''), 'severity': s.get('severity'),
+                                         'category': s.get('category', ''), 'count': 0, 'blocked': 0, 'reliable': False,
+                                         'last': 0, 'flows': {}})
+            v['count'] += 1
+            v['blocked'] += s.get('action') == 'blocked'
+            v['last'] = max(v['last'], int(quando.timestamp()))
+            giro = (e.get('src_ip', ''), e.get('dest_ip', ''), e.get('dest_port'), e.get('proto', ''))
+            if giro in v['flows'] or len(v['flows']) < 1000:
+                v['flows'][giro] = v['flows'].get(giro, 0) + 1
+    if trovate and os.path.exists(a.rules):
+        for sid, _, riga in firme(a.rules):
+            if sid in trovate:
+                trovate[sid]['reliable'] = affidabile(riga)
+    elenco = sorted(trovate.values(), key=lambda v: -v['last'])
+    for v in elenco:
+        v['flows'] = [{'from': k[0], 'to': k[1], 'port': k[2], 'proto': k[3], 'count': n}
+                      for k, n in sorted(v['flows'].items(), key=lambda x: -x[1])[:5]]
+    if a.json:
+        print(json.dumps({'ok': True, 'alerts': elenco}))
+        return
+    for v in elenco:
+        segno = 'X' if v['blocked'] else '!' if v['reliable'] else ' '
+        print('%s %s  %5d  %-8d %s' % (segno, datetime.datetime.fromtimestamp(v['last']).strftime('%d/%m %H:%M'),
+                                       v['count'], v['sid'], pulito(v['text'])))
+        for f in v['flows'][:2]:
+            print('%22s %s -> %s%s %s' % ('', f['from'], f['to'], ' %s' % f['port'] if f['port'] else '', f['proto']))
+
+
+def pulito(testo):
+    return ''.join(c if c.isprintable() else '?' for c in str(testo))
+
+
+p = argparse.ArgumentParser()
+s = p.add_subparsers(dest='cosa', required=True)
+b = s.add_parser('build')
+for nome in ('rules', 'block', 'dpi', 'ignore', 'mode', 'home', 'yaml', 'classification', 'out'):
+    b.add_argument('--' + nome, required=True)
+l = s.add_parser('alerts')
+l.add_argument('--eve', required=True)
+l.add_argument('--rules', required=True)
+l.add_argument('--since', type=int, required=True)
+l.add_argument('--json', action='store_true')
+a = p.parse_args()
+sys.exit(build(a) if a.cosa == 'build' else alerts(a))

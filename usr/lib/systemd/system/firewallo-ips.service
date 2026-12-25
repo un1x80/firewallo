@@ -1,0 +1,8 @@
+[Unit]
+Description=Signatures and addresses of the Firewallo IPS
+Documentation=man:firewallo-ctl(8)
+After=network-online.target firewallo.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/firewallo-ctl ips auto

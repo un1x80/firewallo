@@ -423,21 +423,31 @@ tmp=$(mktemp) || return 1
 grep -vF "msg:\"firewallo: $1\";" "$DPI_RULES" > "$tmp" ; cat "$tmp" > "$DPI_RULES" ; rm -f "$tmp"
 }
 
-#Applica block.rules: prima lo prova con suricata -T, se è sbagliato rimette la copia precedente
-suricata_apply () {
-    local out
+#Applica block.rules e le regole dell'IPS: prima le prova con suricata -T. Se sono sbagliate block.rules torna com'era;
+#con "ips" non lo tocca, ci pensa chi chiama
+suricata_apply () { # [ips]
+    local out conf=$SURICATA_YAML
     echo "${DPI_TESTING:-Controllo delle regole con Suricata...}"
-    if ! out=$(suricata -T -c "$SURICATA_YAML" 2>&1) ; then
-        cp -p "$DPI_RULES.bck" "$DPI_RULES"
+    if ips_configured ; then
+        out=$(ips_build 2>&1) || { color_text "red" "${IPS_BUILD_FAILED:-Non riesco a scrivere le regole per IPS:}" ; echo "$out" | tail -3 ; [ "$1" = ips ] || cp -p "$DPI_RULES.bck" "$DPI_RULES" ; return 1 ; }
+        conf="$IPS_DIR/new/suricata.yaml"
+    fi
+    if ! out=$(suricata -T -c "$conf" 2>&1) ; then
+        [ "$1" = ips ] || cp -p "$DPI_RULES.bck" "$DPI_RULES"
         color_text "red" "${DPI_TEST_FAILED:-Regole non valide, rimesse quelle di prima:}"
         echo "$out" | grep -iE 'error|err:' | tail -5
         return 1
     fi
-    if systemctl is-active --quiet $DPI_SERVICE ; then
-        systemctl reload $DPI_SERVICE
-    else
-        systemctl enable --now $DPI_SERVICE
-    fi && color_text "green" "${DPI_APPLIED:-Regole di Suricata applicate.}"
+    if [ "$conf" != "$SURICATA_YAML" ] ; then
+        ips_install || return 1
+        conf="$IPS_DIR/active/suricata.yaml"
+    fi
+    #Con le firme dell'IPS l'avvio dura anche un minuto: non si aspetta (--no-block)
+    case "$(suricata_state)" in
+        active) if [ "$(cat "$SURICATA_RUN" 2>/dev/null || echo "$SURICATA_YAML")" = "$conf" ] ; then systemctl reload $DPI_SERVICE ; else systemctl restart --no-block $DPI_SERVICE ; fi ;;
+        activating|reloading) systemctl restart --no-block $DPI_SERVICE ;;
+        *) if ips_on ; then systemctl enable $DPI_SERVICE && systemctl start --no-block $DPI_SERVICE ; else systemctl enable --now $DPI_SERVICE ; fi ;;
+    esac && color_text "green" "${DPI_APPLIED:-Regole di Suricata applicate.}"
 }
 
 #Avvisi sul DPI per il menù: stampa solo se c'è qualcosa che non va
@@ -452,3 +462,5 @@ elif [ "$(grep -cE '^[[:space:]]*(drop|reject|alert|pass)' "$DPI_RULES" 2>/dev/n
 	color_text "yellow" "${DPI_NO_RULES:-DPI: Suricata non ha regole di blocco (networkdpi-experimental -> Protocol block).}"
 fi
 }
+
+source "$(dirname "${BASH_SOURCE[0]}")/ips.lib"
