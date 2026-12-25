@@ -906,6 +906,10 @@ if [ ! -f "$W/nuova.deb" ] || [ ! -f "$W/vecchia.deb" ] || [ ! -f "$W/prev.deb" 
     ko "creazione pacchetti"; cat "$W"/deb_*/log
 else
     ok "creazione pacchetti"
+    # un aggiornamento che ferma il timer dell'IPS deve anche riavviarlo, il servizio non si tocca
+    dpkg-deb -e "$W/nuova.deb" "$W/ctl"
+    check "aggiornamento: il timer dell'IPS riparte" grep -qE "deb-systemd-invoke \\\$_dh_action .*'firewallo-ips.timer'" "$W/ctl/postinst"
+    check "aggiornamento: firewallo.service e le unità senza riavvio non vengono fermate" bash -c "! grep -qE \"deb-systemd-invoke stop .*'(firewallo|firewallo-ips)\\.(service|timer)'\" '$W/ctl/preinst'"
     # pacchetto come lo creava il vecchio firew-install.yml: senza conffiles
     dpkg-deb -R "$W/vecchia.deb" "$W/raw" && rm "$W/raw/DEBIAN/conffiles" && dpkg-deb --root-owner-group --build "$W/raw" "$W/senza.deb" >/dev/null
 
