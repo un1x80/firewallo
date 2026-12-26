@@ -103,7 +103,20 @@ mangle  () {
 
 #Funzione di editing manuale del routing
 route  () {
- 		$EDITOR $DIRCONF/route/firewallo.route
+local opt words n
+PS3="route: "
+select opt in "list" "add" "del" "edit" "script" "exit" ; do
+	case "$opt" in
+		list) firewallo-ctl route | less ;;
+		add)
+			read -r -p "${ROUTE_ASK_ADD:-Rotta (es. 10.20.0.0/16 via 192.168.1.254):} " words
+			set -f ; firewallo-ctl route add $words ; set +f ;;
+		del) firewallo-ctl route ; read -r -p "${ROUTE_ASK_DEL:-Numero da togliere:} " n ; firewallo-ctl route del "$n" ;;
+		edit) $EDITOR "$ROUTE_FILE" ;;
+		script) $EDITOR $DIRCONF/route/firewallo.route ;; #comandi propri, eseguiti a ogni start
+		exit) break ;;
+	esac
+done
 }
 
 #Funzione di start di Firewallo

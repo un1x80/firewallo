@@ -731,6 +731,69 @@ check "comandi sbagliati: rifiutati, file intatti" bash -c "[ \$(wc -l < '$C/no.
 check "si tengono solo le ultime" bash -c "[ \$(grep -c 'tar.gz' '$C/file') = 3 ] && [ \$(grep -c info '$C/file') = 3 ]"
 check "versioni non scrivibili: il firewall parte lo stesso" grep -q 'policy drop' "$C/senza_versioni"
 
+# ---------- Rotte statiche ----------
+echo "== Rotte statiche"
+prepare rotte; C=$W/rotte; mkdir -p "$C/bin" "$C/run/firewallo" "$C/var/lib/firewallo"
+printf '#!/bin/bash\nexit 0\n' > "$C/bin/systemd-run"
+printf '#!/bin/bash\necho "$*" >> %s/chiamate\nexit 0\n' "$C" > "$C/bin/systemctl"; : > "$C/chiamate"; chmod +x "$C"/bin/*
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH"
+F=etc/firewallo/route/static
+ctl() { usr/sbin/firewallo-ctl "$@"; }
+no() { ctl "$@" >> no.out 2>&1; echo "$?" >> no.rc; }
+start() { bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; }
+r() { { ip -4 route show; ip -6 route show | grep -v '^fe80'; } | sed 's/ *$//' > "$1"; }
+nostre() { { ip -4 route show proto 71; ip -6 route show proto 71; } | sed 's/ *$//' > "$1"; }
+ip link set lo up; for i in l0 w0; do ip link add $i type veth peer name ${i}p; ip link set $i up; ip link set ${i}p up; done
+ip addr add 10.1.0.1/24 dev l0; ip addr add fd00:1::1/64 dev l0 nodad; ip addr add 10.2.0.1/24 dev w0; sleep .3
+ip route add default via 10.2.0.254 proto dhcp; ip route add 10.77.0.0/16 via 10.1.0.9
+start; r prima; grep -c route chiamate > chiamate_senza; ctl --json route > vuoto.json
+no route add 10.20.0.0/16; no route add 10.20.0.1/16 via 10.1.0.2; no route add fd00:9::/64 via 10.1.0.2; no route add x via 10.1.0.2; no route add 10.20.0.0/16 via 10.1.0.2/24
+no route add 10.20.0.0/16 via '10.1.0.2;id'; no route add 10.20.0.0/16 dev 'a b'; no route add 10.20.0.0/16 via 10.1.0.2 metric x; no route add fd00:9::/64 via fe80::1; no route del 1; no route del x; no route pippo
+cmp $F "$OLDF" && echo intatto > intatto
+ctl --json route add 10.20.0.0/16 via 10.1.0.2 comment "sede 2" > add.json; ctl route add FD00:0020:0::/48 via fd00:1:0::2 > /dev/null; ctl route add 10.30.0.0/16 dev l0 metric 1024 > /dev/null; ctl route add 10.40.1.1 via 10.1.0.3 > /dev/null
+no route add 10.20.0.0/16 via 10.1.0.3; ctl --json route > attesa.json; nostre attesa
+ctl --json apply > apply.json; nostre caricate; ctl --json route > caricate.json; ctl --json rollback > /dev/null; r tornate
+ctl apply > /dev/null; ctl confirm > /dev/null; ctl --json status > nonsalvate.json; ctl save > /dev/null 2>&1; ctl --json status > salvate.json; cp chiamate chiamate_save; cp var/lib/firewallo/routes salvate
+# gateway cambiato, una tolta: apply, poi il ritorno rimette quelle di prima
+sed -i 's/via 10.1.0.2/via 10.1.0.5/' $F; ctl route del 3 > del.out; ctl apply > /dev/null; nostre cambiate; ctl rollback > /dev/null; nostre cambiate_no
+# rotte uguali a una del sistema, gateway che non c'è, riga sbagliata a mano
+printf '10.77.0.0/16 via 10.1.0.2\n10.88.0.0/16 via 172.31.0.1\nquesta non va\n10.20.0.0/16 via 10.1.0.9\n' >> $F
+ctl --json apply > strane.json; r strane; ctl --json status > strane_status.json; ctl --json route > strane_elenco.json; ctl rollback > /dev/null
+ctl route del 6 > /dev/null; grep -c 'questa non va' $F > tolta_sbagliata; cp "$OLDF" $F
+# il servizio: dopo un riavvio parte da quelle salvate, e le rimette se l'interfaccia cade
+ip route flush proto 71; ip -6 route flush proto 71; rm -rf run/firewallo; mkdir -p run
+bash usr/libexec/firewallo/firewallo-route > servizio.out 2>&1 & P=$!; sleep .7; nostre avvio
+ip link set l0 down; sleep .8; nostre giu; ip link set l0 up; ip addr add fd00:1::1/64 dev l0 nodad 2>/dev/null; sleep 1.6; nostre su; kill $P
+# tutte tolte: spariscono solo le nostre
+ip route add 10.77.0.0/16 via 10.1.0.9; start; nostre finite; r fine; ctl save > /dev/null 2>&1; [ -e var/lib/firewallo/routes ]; echo $? > salvate_via
+echo '10.50.0.0/16 via 10.1.0.2' > n; ctl --json write routes $(md5sum < $F | cut -d' ' -f1) $(base64 -w0 n) > write.json; no write routes $(md5sum < $F | cut -d' ' -f1) $(echo 'sbagliata' | base64 -w0)
+# le regole non si caricano: le rotte non cambiano
+sed 's#command /usr/sbin/nft -c#false#' usr/libexec/firewallo/firewallo.nft > rotto.nft; bash rotto.nft start > /dev/null 2>&1; nostre rotto
+A
+( cd "$C" && OLDF=$REPO/etc/firewallo/route/static timeout 80 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
+json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not ($2))" "$C/$1"; }
+check "senza rotte: niente da fare, nessun servizio" bash -c "grep -qx 0 '$C/chiamate_senza' && python3 -I -c 'import json; d=json.load(open(\"$C/vuoto.json\")); assert d[\"routes\"]==[] and any(\"default\" in x for x in d[\"system\"])'"
+check "rotte sbagliate: rifiutate, file intatto" bash -c "[ \"\$(head -12 '$C/no.rc' | tr -d '\n')\" = 222222222122 ] && [ -s '$C/intatto' ]"
+check "stessa rete e stessa metrica: rifiutata" bash -c "[ \"\$(sed -n 13p '$C/no.rc')\" = 1 ]"
+check "prima di apply: scritte ma non caricate" json attesa.json 'len(d["routes"])==4 and not any(r["loaded"] or r["active"] for r in d["routes"]) and d["routes"][0]["comment"]=="sede 2"'
+check "prima di apply: il kernel non cambia" test ! -s "$C/attesa"
+check "apply: attive IPv4, IPv6, su interfaccia e verso un solo indirizzo" json caricate.json '[(r["to"],r["via"],r["metric"]) for r in d["routes"]]==[("10.20.0.0/16","10.1.0.2",0),("fd00:20::/48","fd00:1::2",1024),("10.30.0.0/16","",1024),("10.40.1.1","10.1.0.3",0)] and all(r["loaded"] and r["active"] for r in d["routes"])'
+check "rollback: tornano esattamente le rotte di prima" cmp "$C/prima" "$C/tornate"
+check "status: dice che non sono salvate, dopo save no" bash -c "grep -q 'Rotte statiche non salvate\|Static routes not saved' '$C/nonsalvate.json' && ! grep -q 'Rotte statiche non salvate\|Static routes not saved' '$C/salvate.json'"
+check "save: il servizio parte anche al boot" grep -q 'enable firewallo-route.service' "$C/chiamate_save"
+check "gateway cambiato e una tolta: apply le cambia" bash -c "grep -q '^10.20.0.0/16 via 10.1.0.5' '$C/cambiate' && ! grep -q '10.30.0.0' '$C/cambiate'"
+check "gateway cambiato: rollback rimette quello di prima" cmp "$C/caricate" "$C/cambiate_no"
+check "apply: dice le righe sbagliate e le rotte non attive" json strane.json 'd["ok"] and len(d["skipped"])==4 and sum("questa non va" in x for x in d["skipped"])==1 and sum("10.88" in x for x in d["skipped"])==1'
+check "rotta uguale a una del sistema: resta quella del sistema" bash -c "grep -q '^10.77.0.0/16 via 10.1.0.9' '$C/strane' && ! grep -q '^10.77.0.0/16 via 10.1.0.2' '$C/strane'"
+check "status: elenca le rotte non attive" bash -c "grep -q '10.88.0.0/16' '$C/strane_status.json'"
+check "elenco: riga sbagliata con il motivo, e si può togliere" bash -c "grep -q '\"error\":' '$C/strane_elenco.json' && grep -qx 0 '$C/tolta_sbagliata'"
+check "avvio: il servizio mette le rotte salvate" cmp "$C/caricate" "$C/avvio"
+check "interfaccia giù e di nuovo su: le rotte tornano da sole" bash -c "! grep -q '10.20' '$C/giu' && cmp '$C/caricate' '$C/su'"
+check "tutte tolte: quelle del sistema restano" bash -c "[ ! -s '$C/finite' ] && grep -q '^default via 10.2.0.254' '$C/fine' && grep -q '^10.77.0.0' '$C/fine' && grep -qx 1 '$C/salvate_via'"
+check "write routes: scrive, e rifiuta una riga sbagliata" bash -c "grep -q '\"ok\":true' '$C/write.json' && [ \"\$(tail -1 '$C/no.rc')\" = 1 ]"
+check "regole non caricate: le rotte non cambiano" test ! -s "$C/rotto"
+
 # ---------- IPS ----------
 echo "== IPS (Suricata)"
 # Traffico vero in reti isolate: WAN v1, DMZ d1, LAN l1. Suricata è quello vero, le firme sono sei di prova

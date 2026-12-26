@@ -127,6 +127,7 @@ firewallo-ctl dos                                        # limits and dropped pa
 firewallo-ctl ips update                                 # IPS with Suricata: download the signatures
 firewallo-ctl ips zone wan2dmz lan2wan on                # zones to check, off by default
 firewallo-ctl ips alert                                  # report only; "ips block" also blocks
+firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254   # static route, then apply
 firewallo-ctl conf set LANRANGE "10.0.0.0/24 10.1.0.0/24"
 firewallo-ctl apply      # load the rules: without a confirm within 60 seconds the previous ones come back
 firewallo-ctl confirm

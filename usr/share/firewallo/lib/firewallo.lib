@@ -213,6 +213,11 @@ if [ "$running" != "" ] && $NFT list chain ip filter INPUT > /dev/null 2>&1 ; th
 	pending=0
 fi
 
+if [ "$running" != "" ] && ! route_saved ; then
+	color_text "red" "${SAVE_ROUTES:-Rotte statiche non salvate: al boot tornano quelle di prima. Usa saveconf.}"
+	pending=0
+fi
+
 if [ -s "$saved" ] && ! systemctl is-enabled --quiet "$service" 2>/dev/null ; then
 	color_text "red" "$service ${SAVE_BOOT_OFF:-è disattivato: al boot le regole salvate non si caricano. Usa saveconf.}"
 	pending=0
@@ -252,6 +257,7 @@ fi
 chmod 600 "$tmp" && mv "$tmp" "$saved" || return 1
 systemctl disable iptables-restore.service 2>/dev/null #lo creavano le versioni fino alla 24.9.2
 systemctl enable firewallo.service || return 1
+route_save || return 1
 color_text "green" "${SAVE_DONE:-Regole salvate in} $saved"
 }
 
@@ -463,4 +469,13 @@ elif [ "$(grep -cE '^[[:space:]]*(drop|reject|alert|pass)' "$DPI_RULES" 2>/dev/n
 fi
 }
 
+#Solo indirizzi scritti in numeri: un nome nft lo cercherebbe nel DNS
+addr_ok () { # indirizzo -> FAM
+local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+if [[ "$1" =~ ^($o\.){3}$o(/([0-9]|[12][0-9]|3[0-2]))?$ ]] ; then FAM=ip
+elif [[ "$1" =~ ^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*(/[0-9]{1,3})?$ ]] ; then FAM=ip6
+else return 1 ; fi
+}
+
 source "$(dirname "${BASH_SOURCE[0]}")/ips.lib"
+source "$(dirname "${BASH_SOURCE[0]}")/route.lib"

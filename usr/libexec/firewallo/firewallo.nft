@@ -583,6 +583,8 @@ if [ "$?" != "0" ] ; then
 	return 1
 fi
 rm -f $FILEREGOLE
+#Rotte statiche: dopo le regole, se queste non si caricano non cambia niente
+route_load
 echo "Firewall setting are finish...                                  ...OK"
 }
 
@@ -635,7 +637,7 @@ ERRORI=$(mktemp)
 trap 'rm -f "$ERRORI"' EXIT
 
 #start, stop e reset dal menù valgono come scelta definitiva: le regole di prima di "firewallo-ctl apply" non tornano più
-[ "$FIREWALLO_APPLY" = yes ] || case "$1" in start|stop|reset) rm -f "$APPLY_PREV" ;; esac
+[ "$FIREWALLO_APPLY" = yes ] || case "$1" in start|stop|reset) rm -f "$APPLY_PREV" "$ROUTE_PREV" ;; esac
 
 case "$1" in
    'start')

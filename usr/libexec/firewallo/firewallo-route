@@ -1,0 +1,18 @@
+#!/bin/bash
+# firewallo-route.service: tiene attive le rotte statiche. All'avvio parte da quelle salvate, poi le rimette
+# quando un'interfaccia cambia, e per sicurezza ogni minuto. Un errore si scrive solo quando cambia.
+DIRCONF="/etc/firewallo"
+source "$DIRCONF/firewallo.conf"
+source /usr/share/firewallo/lib/firewallo.lib
+mkdir -p -m 700 "$APPLY_DIR"
+[ -e "$ROUTE_RUN" ] || cp "$ROUTE_SAVED" "$ROUTE_RUN" 2>/dev/null || : > "$ROUTE_RUN"
+last=""
+while : ; do
+	now=$(route_sync 2>&1)
+	[ "$now" = "$last" ] || echo "${now:-all the routes are active}"
+	last=$now
+	read -r -t 60 _ ; rc=$?
+	#0: un'interfaccia è cambiata, più di 128: è passato il minuto, altro: ip monitor è finito
+	[ $rc = 0 ] || [ $rc -gt 128 ] || exit 1
+	while read -r -t 0.5 _ ; do : ; done
+done < <(exec ip monitor link address)

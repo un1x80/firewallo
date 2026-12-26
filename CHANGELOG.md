@@ -37,6 +37,9 @@ The release notes on GitHub are taken from here.
   **From the DMZ to the LAN or the VPN, and from the WAN inwards, they are closed unless a rule opens them**, for example
   `firewallo-ctl add dmz2lan rule "icmp type echo-request accept"`. Pings to the firewall itself and ICMP errors work as before.
 - Logs in the menu: `live` shows the last 20 lines of the chosen chain and then the new ones; `dnserv` is in the list.
+- **Static routes**: `firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254`, then `apply`. They are part of apply, confirm, save and of
+  the versions: without a confirm the previous routes come back. They return by themselves when an interface goes down and up.
+  Routes of the system, DHCP and VPNs are never touched. Your script `route/firewallo.route` still runs at every start.
 - **IPS (experimental), by zone.** Suricata checks the connections of the zones you choose against the Emerging Threats Open signatures:
   `firewallo-ctl ips update`, `ips zone wan2dmz lan2wan on`, `ips alert`, then `apply`. It is off until you turn it on. `alert` only reports;
   `block` also blocks the serious and reliable signatures: **use `alert` first and look at `ips alerts`**. It uses the Suricata of the DPI,

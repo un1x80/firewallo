@@ -1,0 +1,14 @@
+[Unit]
+Description=Static routes of Firewallo
+Documentation=man:firewallo-ctl(8)
+After=firewallo.service network.target
+RequiresMountsFor=/var/lib/firewallo /usr
+
+# Stopping it leaves the routes in place
+[Service]
+ExecStart=/usr/libexec/firewallo/firewallo-route
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -11,7 +11,8 @@ Vcs-Git: https://github.com/un1x80/firewallo.git -b next
 
 Package: firewallo
 Architecture: all
-Depends: less,
+Depends: iproute2,
+         less,
          nano,
          nftables,
          procps,

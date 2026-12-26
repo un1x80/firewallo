@@ -133,6 +133,23 @@ The zones, and turning the IPS on or off, need
 .BR apply ;
 the rest is effective at once. While Suricata is stopped or starting the traffic passes unchecked. In encrypted
 connections it sees the name of the site, not the content.
+.SS Static routes
+.TP
+.B route
+static routes, loaded and active or not, then all the routes the system is using
+.TP
+.BR "route add" " \fInetwork\fR | default [" via " \fIgateway\fR] [" dev " \fIinterface\fR] [" metric " \fIn\fR] [" comment " \fItext\fR]"
+IPv4 or IPv6, e.g. route add 10.20.0.0/16 via 192.168.1.254. With two routes for the same network the lowest metric wins
+.TP
+.BR "route del" " \fIn\fR"
+.PP
+Both need
+.BR apply :
+without a confirm the previous routes come back, together with the rules.
+.B save
+keeps them for boot. firewallo\-route.service puts them back when an interface goes down and returns.
+Only the routes written here are touched, never those of the system, of DHCP or of a VPN: if one of those has the same
+network and the same metric it stays, and yours is reported as not active.
 .SS Flood limits
 Limits for the traffic that comes from the WAN, off until they are set. They also count pings and connections already open,
 not the replies to connections opened from the inside.
@@ -174,7 +191,7 @@ for example
 .BR read " \fIfile\fR"
 .TP
 .BR write " \fIfile md5 content\fR"
-read or replace a whole file: a zone, dpi, conf, nat, mangle, route, interfaces, sysctl.
+read or replace a whole file: a zone, dpi, conf, nat, mangle, routes (the static routes), route (your own script), interfaces, sysctl.
 .I md5
 is that of the current content, or new; the content is in base64. The network interfaces and the kernel settings
 change at the next boot
@@ -222,7 +239,7 @@ the services blocked by Suricata at once
 load the rules as the start menu entry does: wrong rules are reported and skipped. Without a
 .B confirm
 within the given seconds (default 60) the previous rules come back, even if the connection was lost.
-Only the nftables rules go back: routes, kernel settings and files stay as they are
+The nftables rules and the static routes go back; kernel settings, files and your own route script stay as they are
 .TP
 .B confirm
 keep the rules loaded by

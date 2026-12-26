@@ -65,6 +65,10 @@ usage: firewallo-ctl [--json] <command>
   ips unignore <sid>
                   signatures that give false alarms
                   the zones, and turning the ips on or off, need apply; the rest is effective at once
+  route           static routes, and all the routes the system is using
+  route add <network|default> [via <gateway>] [dev <interface>] [metric <n>] [comment <text>]
+                  e.g. route add 10.20.0.0/16 via 192.168.1.254
+  route del <n>   both need apply, which also covers the routes: without a confirm they go back
   dos             limits against floods from the WAN, and what they dropped since the last apply
   dos set <syn|udp|tcp|icmp|ip>-<src|dst>=<packets per second>[/<burst>] ...
                   limit for each source (src) or destination (dst) address, e.g. dos set syn-src=50/100
@@ -82,7 +86,8 @@ usage: firewallo-ctl [--json] <command>
   logs [1m|1h|1d|1w] [text]
                   firewall log lines, the last 500
   read <file>, write <file> <md5 of the current content, or new> <new content in base64>
-                  file: a zone, dpi, conf, nat, mangle, route, interfaces, sysctl
+                  file: a zone, dpi, conf, nat, mangle, routes (static routes),
+                  route (your own script), interfaces, sysctl
   export [file], import <file>
                   back up and restore /etc/firewallo; with --json as base64, import base64:...
   version         versions of the configuration: confirm and the start menu entry make one when
@@ -120,13 +125,13 @@ if [ "$JSON" != yes ] ; then
 	color_text "blue" "firewallo $VERS"
 	if fw_running ; then color_text "green" "${CTL_RUNNING:-Firewall attivo.}" ; else color_text "red" "${CTL_STOPPED:-Firewall fermo: tutto aperto.}" ; fi
 	[ "$pending" = null ] || color_text "yellow" "${CTL_PENDING:-Regole in prova, senza conferma (firewallo-ctl confirm) tornano quelle di prima. Secondi rimasti:} $pending"
-	save_status ; check_conf ; dpi_status ; ips_status
+	save_status ; check_conf ; dpi_status ; ips_status ; route_status
 	return 0
 fi
 color_text () { printf '%s\t%s\n' "$1" "$2" ; }
 out=$(save_status) && saved=false	#save_status torna 0 se c'è qualcosa da salvare
 fw_running || saved=null
-out=$(printf '%s\n' "$out" ; check_conf ; dpi_status ; ips_status)
+out=$(printf '%s\n' "$out" ; check_conf ; dpi_status ; ips_status ; route_status)
 printf '{"ok":true,"version":%s,"running":%s,"saved":%s,"ipv6":%s,"pending":%s,"messages":[' "$(json_str "$VERS")" \
 	"$(json_bool fw_running)" "$saved" "$(json_bool [ "$IPV6" != no ])" "$pending"
 while IFS=$'\t' read -r color text ; do
@@ -255,13 +260,6 @@ local a b
 a=$((10#${BASH_REMATCH[1]})) ; b=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
 [ $a -ge 1 ] && [ $b -le 65535 ] && [ $a -le $b ] || return 1
 if [ $a = $b ] ; then PORT=$a ; else PORT="$a-$b" ; fi
-}
-# Solo indirizzi scritti in numeri: un nome nft lo cercherebbe nel DNS
-addr_ok () { # indirizzo -> FAM
-local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
-if [[ "$1" =~ ^($o\.){3}$o(/([0-9]|[12][0-9]|3[0-2]))?$ ]] ; then FAM=ip
-elif [[ "$1" =~ ^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*(/[0-9]{1,3})?$ ]] ; then FAM=ip6
-else return 1 ; fi
 }
 
 # La regola finisce tra virgolette in un file eseguito da root: niente che la shell o nft possano leggere come un altro comando
@@ -601,6 +599,69 @@ s=$(suricata_apply ips 2>&1 9>&-) && return 0
 fail 1 "$(plain <<< "$s")"
 }
 
+# ---------- route ----------
+do_route () {
+local -A have
+local what=$1 n f dest via dev metric comment sep="" key val run line text FILE="$ROUTE_FILE" list
+case "$what:$#" in
+	:0|del:2) ;;
+	add:*) [ $# -ge 4 ] || fail 2 "usage: firewallo-ctl route add <network|default> [via <gateway>] [dev <interface>] [metric <n>] [comment <text>]" ;;
+	*) fail 2 "usage: firewallo-ctl route [add <network|default> [via <gateway>] [dev <interface>] [metric <n>] [comment <text>] | del <n>]" ;;
+esac
+case "$what" in
+	"")
+		while read -r key val ; do [ "$key" = "" ] || have[$key]=$val ; done < <(route_kernel)
+		run=$'\n'$(cat "$ROUTE_RUN" 2>/dev/null)$'\n'
+		list=$(route_parse "$ROUTE_FILE")
+		[ "$JSON" != yes ] || printf '{"ok":true,"routes":['
+		while IFS='|' read -r n f dest via dev metric comment ; do
+			[ "$n" != "" ] || continue
+			if [ "$f" = errore ] ; then
+				[ "$JSON" != yes ] || { printf '%s{"n":%s,"error":%s,"text":%s}' "$sep" "$n" "$(json_str "$dest")" "$(json_str "$via")" ; sep=, ; continue ; }
+				color_text "red" "$(printf '%5d  %s (%s)' "$n" "$via" "$dest")" ; continue
+			fi
+			key=no ; val=no
+			[[ "$run" != *$'\n'"$f|$dest|$via|$dev|$metric"$'\n'* ]] || key=yes
+			[ $key = no ] || ! route_active "$f" "$dest" "$via" "$dev" "$metric" || val=yes
+			if [ "$JSON" = yes ] ; then
+				printf '%s{"n":%s,"to":"%s","via":"%s","dev":"%s","metric":%s,"comment":%s,"loaded":%s,"active":%s}' "$sep" "$n" "$dest" "$via" "$dev" "$metric" \
+					"$(json_str "$comment")" "$(json_bool [ $key = yes ])" "$(json_bool [ $val = yes ])" ; sep=,
+			else
+				text=${CTL_ROUTE_ACTIVE:-attiva}
+				[ $val = yes ] || text=${CTL_ROUTE_DOWN:-non attiva}
+				[ $key = yes ] || text=${CTL_ROUTE_NEW:-da caricare con apply}
+				printf '%5d  %s%s  [%s]\n' "$n" "$(route_text "$dest" "$via" "$dev" "$metric")" "${comment:+  # $comment}" "$text"
+			fi
+		done <<< "$list"
+		list=$(ip -4 route show ; ip -6 route show 2>/dev/null)
+		if [ "$JSON" = yes ] ; then printf '],"system":' ; json_lines <<< "$list" ; echo '}'
+		else color_text "blue" "${CTL_ROUTE_SYSTEM:-Tutte le rotte in uso:}" ; echo "$list" ; fi ;;
+	add)
+		shift ; comment=""
+		n=$(( $# - 1 ))
+		if [ "${!n}" = comment ] ; then comment=${!#} ; comment_ok "$comment" ; set -- "${@:1:$(( $# - 2 ))}" ; fi
+		route_words "$@" || fail 2 "$R_ERR"
+		lock
+		while IFS='|' read -r n f dest via dev metric _ ; do
+			[ "$f|$dest|$metric" != "$R_FAM|$R_DEST|$R_METRIC" ] || fail 1 "there is already a route for $dest with this metric: number $n"
+		done < <(route_parse "$FILE")
+		text=$(route_text "$R_DEST" "$R_VIA" "$R_DEV" "$R_METRIC")
+		#"default dev ppp0" non dice se è IPv4 o IPv6: vale IPv4
+		[ -e "$FILE" ] || { mkdir -p "${FILE%/*}" && install -m 644 /dev/null "$FILE" ; } || fail 1 "cannot create $FILE"
+		{ cat "$FILE" && { [ "$(tail -c 1 "$FILE")" = "" ] || echo ; } && echo "$text${comment:+ # $comment}" ; } | replace_file routes text || fail 1 "cannot change $FILE"
+		done_ok "${CTL_ROUTE_ADDED:-Aggiunta la rotta} $text. ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}" ;;
+	del)
+		[[ "$2" =~ ^[1-9][0-9]{0,4}$ ]] || fail 2 "wrong number '$2'"
+		lock
+		line=$(awk -v n="$2" '/^[[:space:]]*[^#[:space:]]/ && ++c == n {print NR}' "$FILE" 2>/dev/null)
+		[ "$line" != "" ] || fail 1 "there is no route number $2"
+		text=$(sed -n "${line}p" "$FILE")
+		sed "${line}d" "$FILE" | replace_file routes text || fail 1 "cannot change $FILE"
+		done_ok "${CTL_ROUTE_DELETED:-Tolta la rotta} $text. ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}" ;;
+esac
+return 0
+}
+
 # ---------- port ----------
 do_port () {
 local zone=$2 key p list="" found=no FILE PORT
@@ -777,6 +838,7 @@ case "$1" in
 	conf) FILE="$DIRCONF/firewallo.conf" ;;
 	nat|mangle|route) FILE="$DIRCONF/$1/firewallo.$1" ;;
 	dpi) FILE="$DIRCONF/filter/dpi" ;;
+	routes) FILE="$ROUTE_FILE" ; KIND=text ;;
 	interfaces) FILE="${FIREWALLO_ETC:-/etc}/network/interfaces" ; KIND=text ;;
 	sysctl) FILE="${FIREWALLO_ETC:-/etc}/sysctl.d/firewallo.conf" ; KIND=text ;;
 	*) [[ "$1" =~ ^(lan|wan|dmz|vpns|fw)2(lan|wan|dmz|vpns|fw)$ ]] || fail 2 "unknown file '$1'"
@@ -808,6 +870,9 @@ base64 -d <<< "$3" > "$tmp" 2>/dev/null || fail 2 "wrong base64"
 if [ $KIND = bash ] ; then
 	err=$(bash -n "$tmp" 2>&1) || fail 1 "wrong syntax: $(sed "s|^$tmp: ||" <<< "$err" | head -1)"
 	[ "$1" != conf ] || grep -qE '^NFT=.*nft' "$tmp" || fail 1 "NFT=/usr/sbin/nft is missing"
+elif [ "$1" = routes ] ; then
+	err=$(route_parse "$tmp" | sed -nE 's/^[0-9]+\|errore\|([^|]*)\|(.*)$/\2: \1/p' | head -1)
+	[ "$err" = "" ] || fail 1 "wrong route $err"
 elif [ "$1" = interfaces ] && command -v ifquery > /dev/null ; then
 	err=$(ifquery --list -a -i "$tmp" 2>&1 >/dev/null) || fail 1 "wrong syntax: $(sed "s|$tmp:||" <<< "$err" | head -1)"
 fi
@@ -971,6 +1036,7 @@ lock
 if ! apply_pending ; then
 	( umask 077 ; { echo "flush ruleset" ; rules_list ; } > "$APPLY_PREV.new" ) &&
 	$NFT -c -f "$APPLY_PREV.new" 2>/dev/null || { rm -f "$APPLY_PREV.new" ; fail 1 "cannot save the running rules, nothing was changed" ; }
+	route_keep
 	mv "$APPLY_PREV.new" "$APPLY_PREV"
 fi
 #Prima il timer e poi le regole: se le regole chiudono fuori chi le carica, il ritorno è già pronto
@@ -987,7 +1053,7 @@ if ! out=$(FIREWALLO_APPLY=yes /usr/libexec/firewallo/firewallo.nft start 2>&1 9
 	timer_stop ; rollback_now
 	fail 1 "rules not loaded, the previous ones are still running: $(grep -E 'ERROR' <<< "$out" | plain)"
 fi
-skipped=$(sed -E 's/\x1b\[[0-9;]*m//g' <<< "$out" | grep '^WRONG RULE SKIPPED: ' | sed 's/^WRONG RULE SKIPPED: //')
+skipped=$(sed -E 's/\x1b\[[0-9;]*m//g' <<< "$out" | grep -E '^(WRONG (RULE|ROUTE) SKIPPED|ROUTE NOT ACTIVE): ' | sed 's/^WRONG RULE SKIPPED: //')
 if [ "$JSON" = yes ] ; then
 	while IFS= read -r row ; do
 		[ "$row" = "" ] || { json="$json$sep$(json_str "$row")" ; sep=, ; }
@@ -1003,13 +1069,14 @@ do_confirm () {
 local n text
 lock
 apply_pending || fail 1 "nothing to confirm"
-rm -f "$APPLY_PREV" "$DEADLINE" ; timer_stop
+rm -f "$APPLY_PREV" "$ROUTE_PREV" "$DEADLINE" ; timer_stop
 if n=$(version_keep "$APPLY_VERSION" 2>/dev/null) ; then text="${CTL_VERSION:-Versione} $n." ; else text="${CTL_VERSION_FAILED:-Versione della configurazione non salvata.}" ; fi
 rm -f "$APPLY_VERSION".*
 done_ok "${CTL_CONFIRMED:-Regole confermate. Per averle anche al riavvio: firewallo-ctl save.} $text"
 }
-# Se nft non riprende le regole di prima si caricano quelle di avvio, per non restare con quelle in prova
+# Prima le rotte: tornano anche se le regole danno errore. Se nft non riprende le regole di prima si caricano quelle di avvio, per non restare con quelle in prova
 rollback_now () {
+route_rollback 9>&-
 $NFT -f "$APPLY_PREV" || /usr/libexec/firewallo/firewallo-boot > /dev/null 9>&- || return 1
 rm -f "$APPLY_PREV" "$DEADLINE" "$APPLY_VERSION".*
 }
@@ -1039,7 +1106,7 @@ for a in "$@" ; do
 done
 CMD=${ARGS[0]}
 case "$CMD:${#ARGS[@]}" in
-	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|dos:*|ips:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
+	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|dos:*|ips:*|route:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
 	:*) usage >&2 ; exit 2 ;;
 	status:*|list:*|apply:*|confirm:*|rollback:*|save:*|stop:*|reset:*|ruleset:*|last-start:*|logs:*|export:*) fail 2 "too many arguments for $CMD" ;;
 	*) fail 2 "unknown command '$CMD'" ;;

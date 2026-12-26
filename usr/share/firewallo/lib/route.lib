@@ -1,0 +1,170 @@
+#!/bin/bash
+#Rotte statiche. La carica firewallo.lib
+#$ROUTE_FILE è scritto dall'utente. Con start e apply le righe giuste passano in $ROUTE_RUN, le rotte attive; save le copia in
+#$ROUTE_SAVED per l'avvio. firewallo-route.service le rimette quando un'interfaccia cade e torna: il kernel le toglie.
+#Le rotte di firewallo si riconoscono dal numero di protocollo: le altre non si toccano mai.
+ROUTE_FILE="$DIRCONF/route/static"
+ROUTE_RUN="/run/firewallo/routes"
+ROUTE_SAVED="/var/lib/firewallo/routes"
+ROUTE_PREV="$APPLY_DIR/previous.routes" #rotte di prima di "firewallo-ctl apply", come $APPLY_PREV
+ROUTE_PROTO=71
+ROUTE_SERVICE="firewallo-route.service"
+
+#Rotta scritta a parole -> R_FAM R_DEST R_VIA R_DEV R_METRIC, oppure R_ERR
+route_words () {
+local FAM gw="" err
+R_ERR="" ; R_FAM="" ; R_DEST=$1 ; R_VIA="" ; R_DEV="" ; R_METRIC=""
+shift
+while [ $# -gt 0 ] ; do
+	case "$1:$2" in
+		via:?*) addr_ok "$2" && [[ "$2" != */* ]] || { R_ERR="wrong gateway '$2'" ; return 1 ; }
+			R_VIA=$2 ; gw=$FAM ;;
+		dev:?*) [[ "$2" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,14}$ ]] || { R_ERR="wrong interface '$2'" ; return 1 ; } ; R_DEV=$2 ;;
+		metric:?*) [[ "$2" =~ ^[0-9]{1,9}$ ]] || { R_ERR="wrong metric '$2'" ; return 1 ; } ; R_METRIC=$((10#$2)) ;;
+		*) R_ERR="unexpected word '$1'" ; return 1 ;;
+	esac
+	shift 2
+done
+[ "$R_VIA$R_DEV" != "" ] || { R_ERR="via <gateway> or dev <interface> is missing" ; return 1 ; }
+if [ "$R_DEST" = default ] ; then FAM=${gw:-ip}
+elif ! addr_ok "$R_DEST" ; then R_ERR="wrong network '$R_DEST'" ; return 1 ; fi
+[ "$gw" = "" ] || [ "$gw" = "$FAM" ] || { R_ERR="network and gateway must be both IPv4 or both IPv6" ; return 1 ; }
+[[ "${R_VIA,,}" != fe80:* ]] || [ "$R_DEV" != "" ] || { R_ERR="a fe80:: gateway needs dev <interface>" ; return 1 ; }
+if [ $FAM = ip6 ] ; then R_FAM=6 ; R_METRIC=${R_METRIC:-1024} ; [ "$R_METRIC" != 0 ] || R_METRIC=1024 ; else R_FAM=4 ; R_METRIC=${R_METRIC:-0} ; fi
+#Rete e gateway come li scrive il kernel, per confrontarli: si prova in una rete isolata, quella vera non si tocca
+if [ "$R_DEST" != default ] ; then
+	err=$(unshare -n sh -c 'ip link set lo up ; ip -$1 route add "$2" dev lo proto $3 2>&1 && ip -$1 route show proto $3' _ $R_FAM "$R_DEST" $ROUTE_PROTO)
+	case "$err" in ""|Error*|RTNETLINK*) R_ERR="wrong network '$R_DEST': ${err#Error: }" ; return 1 ;; esac
+	R_DEST=${err%% *}
+fi
+if [ "$R_VIA" != "" ] && [ $R_FAM = 6 ] ; then
+	err=$(unshare -n sh -c 'ip link set lo up ; ip -6 route add "$1" dev lo proto $2 2>&1 && ip -6 route show proto $2' _ "$R_VIA" $ROUTE_PROTO)
+	case "$err" in ""|Error*|RTNETLINK*) R_ERR="wrong gateway '$R_VIA'" ; return 1 ;; esac
+	R_VIA=${err%% *}
+fi
+return 0
+}
+
+#File -> "numero|famiglia|rete|gateway|interfaccia|metrica|commento", per una riga sbagliata "numero|errore|motivo|riga"
+route_parse () { # file
+local line text comment n=0 seen="" key w
+while IFS= read -r line || [ "$line" != "" ] ; do
+	text=${line%%#*} ; comment=""
+	[[ "$line" != *"#"* ]] || comment=$(sed 's/^ *//;s/ *$//' <<< "${line#*#}")
+	read -r -a w <<< "$text"
+	[ ${#w[@]} -gt 0 ] || continue
+	n=$((n+1))
+	if route_words "${w[@]}" ; then
+		key=" $R_FAM|$R_DEST|$R_METRIC "
+		[[ "$seen" != *"$key"* ]] || R_ERR="same network and metric as another line"
+		seen="$seen$key"
+	fi
+	if [ "$R_ERR" = "" ] ; then echo "$n|$R_FAM|$R_DEST|$R_VIA|$R_DEV|$R_METRIC|$comment"
+	else echo "$n|errore|${R_ERR//|/ }|$text" ; fi
+done < <(cat "$1" 2>/dev/null)
+}
+route_text () { # rete gateway interfaccia metrica
+local m=" metric $4"
+[ "$4" != 0 ] || m=""
+[ "$4" != 1024 ] || [[ "$1$2" != *:* ]] || m="" #quella che il kernel dà da solo a IPv6
+echo "$1${2:+ via $2}${3:+ dev $3}$m"
+}
+
+#Rotte di firewallo che il kernel sta usando: "famiglia|rete|metrica gateway|interfaccia"
+route_kernel () {
+local f
+for f in 4 6 ; do
+	ip -$f route show proto $ROUTE_PROTO 2>/dev/null | awk -v f=$f '{
+		via = dev = "" ; m = (f == 6 ? 1024 : 0)
+		for (i = 2 ; i < NF ; i++) { if ($i == "via") via = $(i+1) ; if ($i == "dev") dev = $(i+1) ; if ($i == "metric") m = $(i+1) }
+		print f "|" $1 "|" m " " via "|" dev }'
+done
+}
+route_active () { # famiglia rete gateway interfaccia metrica, dall'array have
+local h=${have["$1|$2|$5"]}
+[ "$h" != "" ] && [ "${h%|*}" = "$3" ] && { [ "$4" = "" ] || [ "${h#*|}" = "$4" ] ; }
+}
+
+#Mette nel kernel le rotte di $ROUTE_RUN e toglie quelle di firewallo che non ci sono più
+route_sync () (
+local -A have want
+local f dest via dev metric key val err
+exec 8> "$APPLY_DIR/route.lock" && flock -w 20 8 || return 1
+while read -r key val ; do [ "$key" = "" ] || have[$key]=$val ; done < <(route_kernel)
+while IFS='|' read -r f dest via dev metric ; do
+	route_active "$f" "$dest" "$via" "$dev" "$metric" && want["$f|$dest|$metric"]=1
+done < <(cat "$ROUTE_RUN" 2>/dev/null)
+for key in "${!have[@]}" ; do
+	[ "${want[$key]}" = "" ] || continue
+	IFS='|' read -r f dest metric <<< "$key"
+	ip -$f route del "$dest" metric "$metric" proto $ROUTE_PROTO 2>/dev/null
+done
+while IFS='|' read -r f dest via dev metric ; do
+	[ "${want["$f|$dest|$metric"]}" = "" ] || continue
+	#add e non replace: una rotta di altri uguale resta com'è
+	err=$(ip -$f route add "$dest" ${via:+via "$via"} ${dev:+dev "$dev"} metric "$metric" proto $ROUTE_PROTO 2>&1) && continue
+	case "$err" in *"File exists"*) err="there is already a route of the system for this network, give another metric" ;; esac
+	echo "ROUTE NOT ACTIVE: $(route_text "$dest" "$via" "$dev" "$metric"): $(head -1 <<< "${err#Error: }" | sed 's/^RTNETLINK answers: //')" >&2
+done < <(cat "$ROUTE_RUN" 2>/dev/null)
+return 0
+)
+
+#Il servizio serve solo se ci sono rotte. --no-block: durante l'avvio della macchina non si aspetta la rete
+route_service () {
+if [ -s "$ROUTE_RUN" ] ; then systemctl start --no-block $ROUTE_SERVICE
+elif [ "$1" != "" ] ; then systemctl stop $ROUTE_SERVICE ; fi > /dev/null 2>&1
+return 0
+}
+
+#Rotte del file -> rotte attive. La usa start, dopo aver caricato le regole
+route_load () {
+local n a b had=""
+[ ! -s "$ROUTE_RUN" ] || had=yes
+mkdir -p -m 700 "$APPLY_DIR"
+route_parse "$ROUTE_FILE" > "$ROUTE_RUN.file" || return 1
+while IFS='|' read -r n a b ; do
+	[ "$a" != errore ] || echo "WRONG ROUTE SKIPPED: ${b#*|}: ${b%%|*}" >&2
+done < "$ROUTE_RUN.file"
+awk -F'|' -v OFS='|' '$2 != "errore" {print $2, $3, $4, $5, $6}' "$ROUTE_RUN.file" > "$ROUTE_RUN.new" && mv "$ROUTE_RUN.new" "$ROUTE_RUN"
+rm -f "$ROUTE_RUN.file"
+[ "$had" = "" ] && [ ! -s "$ROUTE_RUN" ] && return 0
+route_sync
+route_service "$had"
+}
+
+#Prima di un apply: le rotte di adesso. Se il servizio non è mai partito sono quelle salvate
+route_keep () {
+cp "$ROUTE_RUN" "$ROUTE_PREV" 2>/dev/null || cp "$ROUTE_SAVED" "$ROUTE_PREV" 2>/dev/null || : > "$ROUTE_PREV"
+}
+route_rollback () {
+local had=""
+[ -e "$ROUTE_PREV" ] || return 0
+[ ! -s "$ROUTE_RUN" ] || had=yes
+mv "$ROUTE_PREV" "$ROUTE_RUN"
+[ "$had" = "" ] && [ ! -s "$ROUTE_RUN" ] && return 0
+route_sync 2>/dev/null
+route_service "$had"
+}
+
+route_saved () { [ ! -e "$ROUTE_RUN" ] || cmp -s <(cat "$ROUTE_RUN") <(cat "$ROUTE_SAVED" 2>/dev/null) ; }
+route_save () {
+[ -e "$ROUTE_RUN" ] || return 0
+if [ -s "$ROUTE_RUN" ] ; then
+	install -m 600 "$ROUTE_RUN" "$ROUTE_SAVED.new" && mv "$ROUTE_SAVED.new" "$ROUTE_SAVED" && systemctl enable $ROUTE_SERVICE
+elif [ -e "$ROUTE_SAVED" ] ; then
+	rm -f "$ROUTE_SAVED" ; systemctl disable $ROUTE_SERVICE
+fi
+}
+
+#Avvisi per il menù e per status
+route_status () {
+local -A have
+local f dest via dev metric key val bad=""
+[ -s "$ROUTE_RUN" ] || return 0
+while read -r key val ; do [ "$key" = "" ] || have[$key]=$val ; done < <(route_kernel)
+while IFS='|' read -r f dest via dev metric ; do
+	route_active "$f" "$dest" "$via" "$dev" "$metric" || bad="$bad${bad:+, }$(route_text "$dest" "$via" "$dev" "$metric")"
+done < "$ROUTE_RUN"
+[ "$bad" = "" ] || color_text "red" "${ROUTE_NOT_ACTIVE:-Rotte non attive (gateway o interfaccia che manca):} $bad"
+systemctl is-active --quiet $ROUTE_SERVICE || color_text "red" "${ROUTE_DOWN:-firewallo-route.service è fermo: se una linea cade e torna le rotte non si rimettono da sole.}"
+}

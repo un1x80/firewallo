@@ -1,0 +1,8 @@
+# Static routes, one for each line. Load them with "firewallo-ctl apply" (or start), save them for boot with save.
+# Better written with "firewallo-ctl route add". Only these routes are touched, never those of the system, DHCP or the VPNs.
+#
+# <network or default> [via <gateway>] [dev <interface>] [metric <number>] [# comment]
+#
+# 10.20.0.0/16 via 192.168.1.254 # office
+# fd00:20::/64 via fd00:1::fe
+# default via 203.0.113.1 dev ens19 metric 500 # second line, used if the first one has no route

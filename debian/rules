@@ -18,4 +18,5 @@ override_dh_installsystemd:
 	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade firewallo.service
 	dh_installsystemd --no-enable firewallo-suricata.service
 	dh_installsystemd --no-enable firewallo-ips.timer
+	dh_installsystemd --no-enable firewallo-route.service
 	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade firewallo-ips.service
