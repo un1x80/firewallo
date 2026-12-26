@@ -51,7 +51,19 @@ usage: firewallo-ctl [--json] <command>
   dpi add <name> <from> <to> [tcp|udp] [port <port>] [sport <port>] [noquic]
   dpi del <name>
   dpi <block|unblock> <service>
-                  effective at once, the other changes need apply
+                  effective at once, the other changes need apply. Once there are rules in "sites" use those
+  sites           rules on sites and apps, by source, destination and port
+  sites add <name> <block|alert> <site,site...> [from <address,!address...>] [to <address...>]
+      [tcp|udp] [port <port>] [noquic] [off]
+                  a site is a domain, its subdomains too, or a name of "sites services", e.g.
+                  sites add "no social" block Facebook,example.com from 10.0.0.0/24,!10.0.0.5 port 443
+                  noquic: do not reject QUIC (UDP 443), where the name of the site is not seen
+  sites edit <n> <the same words as add>
+  sites <on|off|del> <n>
+                  all of these need apply
+  sites hits <1h|1d|1w>
+                  what the rules blocked (X) or reported (!)
+  sites convert   turn the blocks of "dpi" into rules with the same effect
   ips             intrusion prevention with Suricata: mode, zones, signatures
   ips update      download the signatures (Emerging Threats Open); then once a day by itself
   ips alert       report attacks, block nothing
@@ -143,13 +155,13 @@ if [ "$JSON" != yes ] ; then
 	color_text "blue" "firewallo $VERS"
 	if fw_running ; then color_text "green" "${CTL_RUNNING:-Firewall attivo.}" ; else color_text "red" "${CTL_STOPPED:-Firewall fermo: tutto aperto.}" ; fi
 	[ "$pending" = null ] || color_text "yellow" "${CTL_PENDING:-Regole in prova, senza conferma (firewallo-ctl confirm) tornano quelle di prima. Secondi rimasti:} $pending"
-	save_status ; check_conf ; dpi_status ; ips_status ; route_status ; sdwan_status ; geo_status
+	save_status ; check_conf ; dpi_status ; sites_status ; ips_status ; route_status ; sdwan_status ; geo_status
 	return 0
 fi
 color_text () { printf '%s\t%s\n' "$1" "$2" ; }
 out=$(save_status) && saved=false	#save_status torna 0 se c'è qualcosa da salvare
 fw_running || saved=null
-out=$(printf '%s\n' "$out" ; check_conf ; dpi_status ; ips_status ; route_status ; sdwan_status ; geo_status)
+out=$(printf '%s\n' "$out" ; check_conf ; dpi_status ; sites_status ; ips_status ; route_status ; sdwan_status ; geo_status)
 printf '{"ok":true,"version":%s,"running":%s,"saved":%s,"ipv6":%s,"pending":%s,"messages":[' "$(json_str "$VERS")" \
 	"$(json_bool fw_running)" "$saved" "$(json_bool [ "$IPV6" != no ])" "$pending"
 while IFS=$'\t' read -r color text ; do
@@ -921,6 +933,7 @@ if [ $# = 0 ] ; then
 	printf ',"traffic":' ; list_zone dpi "" ; echo '}' ; return 0
 fi
 case "$what" in
+	add|block) sites_used && fail 1 "the sites are now blocked by rules: firewallo-ctl sites" ;;&
 	add) [ $# -ge 4 ] || fail 2 "usage: firewallo-ctl dpi add <name> <from> <to> [tcp|udp] [port <port>] [sport <port>] [noquic]"
 		[[ "$name" =~ ^[a-zA-Z0-9_]{1,40}$ ]] || fail 2 "name: letters, numbers and _"
 		addr_ok "$3" && [ $FAM = ip ] || fail 2 "wrong address '$3'" ; src=$3
@@ -1083,6 +1096,83 @@ text="$name $text."
 sdwan_on || text="$text ${CTL_SDWAN_OFF:-SD-WAN spento, si accende con: firewallo-ctl sdwan failover.}"
 done_ok "$text ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
 }
+# ---------- sites ----------
+# Regole su siti e app: il formato e i controlli stanno in firewallo-sites, qui si scrive il file
+do_sites () {
+local what=$1 n=0 name action sites from=any to=any proto=any port=any quic=quic on=on line err old secs FILE="$SITES_FILE"
+case "$what:$#" in
+	:0|services:1|convert:1|del:2|on:2|off:2|hits:2|add:*|edit:*) ;;
+	*) fail 2 "usage: firewallo-ctl sites [add|edit|del|on|off|services|hits|convert] ..., see firewallo-ctl -h" ;;
+esac
+command -v python3 > /dev/null || fail 1 "python3 is not installed: apt install python3"
+case "$what" in
+	"")
+		if [ "$JSON" = yes ] ; then
+			line=$("$SITES_TOOL" list --json --file "$SITES_FILE" --services "$DPI_SERVICES" --active "$SITES_ACTIVE") || fail 1 "cannot read $SITES_FILE"
+			old=$("$SITES_TOOL" convert --look --services "$DPI_SERVICES" --dpi "$DPI_FILE" --block "$DPI_RULES") || old=null
+			printf '{"ok":true,"installed":%s,"state":%s,"ready":%s,%s,"old":%s,"services":' "$(json_bool command -v suricata | tail -1)" \
+				"$(json_str "$(suricata_state)")" "$(json_bool sites_ready)" "$line" "$old"
+			json_lines < <(dpi_service_names) ; echo '}'
+		else
+			"$SITES_TOOL" list --file "$SITES_FILE" --services "$DPI_SERVICES" --active "$SITES_ACTIVE"
+			! sites_old || color_text "yellow" "${CTL_SITES_OLD:-Ci sono blocchi della versione precedente: firewallo-ctl sites convert li trasforma in regole.}"
+			sites_status
+		fi
+		return 0 ;;
+	services) if [ "$JSON" = yes ] ; then printf '{"ok":true,"services":' ; json_lines < <(dpi_service_names) ; echo '}' ; else dpi_service_names ; fi ; return 0 ;;
+	hits)
+		case "$2" in 1h) secs=3600 ;; 1d) secs=86400 ;; 1w) secs=604800 ;; *) fail 2 "period must be 1h, 1d or 1w" ;; esac
+		"$SITES_TOOL" hits --eve "${SURICATA_LOG_DIR:-/var/log/firewallo/suricata}/eve.json" --since $secs $([ "$JSON" != yes ] || echo --json) || fail 1 "cannot read the log of Suricata"
+		return 0 ;;
+esac
+if [ "$what" = add ] || [ "$what" = edit ] ; then
+	shift
+	if [ "$what" = edit ] ; then n=$1 ; shift ; fi
+	[ $# -ge 3 ] || fail 2 "usage: firewallo-ctl sites $what $([ "$what" = add ] || echo '<n> ')<name> <block|alert> <site,site...> [from <address,!address...>] [to <address...>] [tcp|udp] [port <port>] [noquic] [off]"
+	name=$1 ; action=$2 ; sites=$3 ; shift 3
+	while [ $# -gt 0 ] ; do
+		case "$1" in
+			from|to|port) [ $# -ge 2 ] || fail 2 "missing value after '$1'" ;;&
+			from) from=$2 ; shift ;;
+			to) to=$2 ; shift ;;
+			port) port=$2 ; shift ;;
+			tcp|udp) proto=$1 ;;
+			noquic) quic=noquic ;;
+			off) on=off ;;
+			*) fail 2 "unknown word '$1'" ;;
+		esac
+		shift
+	done
+	[[ "$name$action$sites$from$to$port" != *[\|$'\001'-$'\037']* ]] || fail 2 "| cannot be used here"
+	line="$on|$action|$from|$to|$proto|$port|$quic|$sites|$name"
+elif [ "$what" != convert ] ; then n=$2 ; fi
+[ "$what" = add ] || [ "$what" = convert ] || [[ "$n" =~ ^[1-9][0-9]{0,4}$ ]] || fail 2 "wrong number '$n'"
+command -v suricata > /dev/null || [ "$what" = del ] || [ "$what" = off ] || fail 1 "suricata is not installed: apt install suricata"
+#Prima di toccare i file la regola deve andare bene
+if [ "$line" != "" ] ; then
+	line=$("$SITES_TOOL" check --file "$FILE" --services "$DPI_SERVICES" --line "$line" --skip "$n" 2>&1) || fail 1 "$(tail -1 <<< "$line")"
+fi
+lock
+if [ "$n" != 0 ] ; then
+	old=$(awk -v n="$n" '/^[[:space:]]*[^#[:space:]]/ && ++c == n {print NR}' "$FILE" 2>/dev/null)
+	[ "$old" != "" ] || fail 1 "there is no rule number $n"
+fi
+#I blocchi vecchi valgono per tutto quello che arriva a Suricata: con le regole nuove devono diventare regole anche loro
+if sites_old && [ "$n" = 0 ] ; then
+	err=$(sites_convert 2>&1) || fail 1 "$(tail -1 <<< "$err")"
+	[ "$line" = "" ] || err=$("$SITES_TOOL" check --file "$FILE" --services "$DPI_SERVICES" --line "$line" 2>&1) || fail 1 "$err"
+elif [ "$what" = convert ] ; then fail 1 "there is nothing to convert" ; fi
+[ -e "$FILE" ] || { mkdir -p "${FILE%/*}" && install -m 644 /dev/null "$FILE" ; } || fail 1 "cannot create $FILE"
+case "$what" in
+	add) { cat "$FILE" ; echo "$line" ; } | replace_file sites text ;;
+	edit) L=$line awk -v n="$old" 'NR == n {print ENVIRON["L"]; next} {print}' "$FILE" | replace_file sites text ;;
+	del) sed "${old}d" "$FILE" | replace_file sites text ;;
+	on|off) sed -E "${old}s/^[[:space:]]*(on|off)[[:space:]]*\|/$what|/" "$FILE" | replace_file sites text ;;
+esac || fail 1 "cannot change $FILE"
+[ "$n" != 0 ] || n=$(grep -cE '^[[:space:]]*[^#[:space:]]' "$FILE")
+done_n "${CTL_SITES_DONE:-Regole su siti e app cambiate.} ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}" "$n"
+}
+done_n () { if [ "$JSON" = yes ] ; then printf '{"ok":true,"n":%s,"message":%s}\n' "$2" "$(json_str "$1")" ; else echo "$1" ; fi ; }
 
 # ---------- read, write ----------
 # File modificabili a mano, come dal menù. Sono script eseguiti da root: chi può scriverli comanda la macchina.
@@ -1095,6 +1185,7 @@ case "$1" in
 	dpi) FILE="$DIRCONF/filter/dpi" ;;
 	routes) FILE="$ROUTE_FILE" ; KIND=text ;;
 	lines) FILE="$SDWAN_FILE" ; KIND=text ;;
+	sites) FILE="$SITES_FILE" ; KIND=text ;;
 	interfaces) FILE="${FIREWALLO_ETC:-/etc}/network/interfaces" ; KIND=text ;;
 	sysctl) FILE="${FIREWALLO_ETC:-/etc}/sysctl.d/firewallo.conf" ; KIND=text ;;
 	*) [[ "$1" =~ ^(lan|wan|dmz|vpns|fw)2(lan|wan|dmz|vpns|fw)$ ]] || fail 2 "unknown file '$1'"
@@ -1132,6 +1223,8 @@ elif [ "$1" = routes ] ; then
 elif [ "$1" = lines ] ; then
 	err=$(sdwan_parse "$tmp" | sed -nE 's/^[0-9]+\|errore\|([^|]*)\|(.*)$/\2: \1/p' | head -1)
 	[ "$err" = "" ] || fail 1 "wrong line $err"
+elif [ "$1" = sites ] ; then
+	err=$("$SITES_TOOL" build --file "$tmp" --services "$DPI_SERVICES" --nft /dev/null --rules /dev/null 2>&1) && [ "$err" = "" ] || fail 1 "$(head -1 <<< "$err" | sed 's/^WRONG RULE SKIPPED: sites: /wrong rule: /')"
 elif [ "$1" = interfaces ] && command -v ifquery > /dev/null ; then
 	err=$(ifquery --list -a -i "$tmp" 2>&1 >/dev/null) || fail 1 "wrong syntax: $(sed "s|$tmp:||" <<< "$err" | head -1)"
 fi
@@ -1171,6 +1264,7 @@ done
 prev="$BACKUP/before-import-$(date +%Y%m%d-%H%M%S).tar.gz"
 ( umask 077 ; mkdir -p "$BACKUP" ; tar -C "$root/" -czf "$prev" etc/firewallo ) || fail 1 "cannot back up the current configuration, nothing was changed"
 cp -r "$new"/firewallo/. "$DIRCONF/" || fail 1 "cannot write in $DIRCONF, the previous files are in $prev"
+sites_missing "$new/firewallo" || fail 1 "files restored except $SITES_FILE"
 done_ok "${CTL_IMPORTED:-Configurazione ripristinata, quella di prima è in} $prev"
 }
 
@@ -1247,6 +1341,7 @@ case "$what" in
 			mkdir -p "$(dirname "$dst")" && cp --preserve=mode "$tmp/old/$f" "$dst.firewallo-ctl" && mv "$dst.firewallo-ctl" "$dst" ||
 				{ rm -f "$dst.firewallo-ctl" ; fail 1 "cannot write $dst, some files may be already changed: the previous ones are in version $before" ; }
 		done < <(cd "$tmp/old" && find . -type f -printf '%P\n')
+		sites_missing "$tmp/old" || fail 1 "files restored except $SITES_FILE"
 		#Anche il modo dell'IPS vale subito, le zone con apply
 		IPS_MODE="" ; IPS_ZONES="" ; source "$DIRCONF/firewallo.conf"
 		if [ "$text" != "$IPS_MODE" ] ; then
@@ -1295,7 +1390,7 @@ lock
 if ! apply_pending ; then
 	( umask 077 ; { echo "flush ruleset" ; rules_list ; } > "$APPLY_PREV.new" ) &&
 	$NFT -c -f "$APPLY_PREV.new" 2>/dev/null || { rm -f "$APPLY_PREV.new" ; fail 1 "cannot save the running rules, nothing was changed" ; }
-	route_keep ; sdwan_keep
+	route_keep ; sdwan_keep ; sites_keep
 	mv "$APPLY_PREV.new" "$APPLY_PREV"
 fi
 #Prima il timer e poi le regole: se le regole chiudono fuori chi le carica, il ritorno è già pronto
@@ -1328,7 +1423,7 @@ do_confirm () {
 local n text
 lock
 apply_pending || fail 1 "nothing to confirm"
-rm -f "$APPLY_PREV" "$ROUTE_PREV" "$SDWAN_PREV" "$DEADLINE" ; timer_stop
+rm -f "$APPLY_PREV" "$ROUTE_PREV" "$SDWAN_PREV" "$SITES_PREV" "$DEADLINE" ; timer_stop
 if n=$(version_keep "$APPLY_VERSION" 2>/dev/null) ; then text="${CTL_VERSION:-Versione} $n." ; else text="${CTL_VERSION_FAILED:-Versione della configurazione non salvata.}" ; fi
 rm -f "$APPLY_VERSION".*
 done_ok "${CTL_CONFIRMED:-Regole confermate. Per averle anche al riavvio: firewallo-ctl save.} $text"
@@ -1336,6 +1431,7 @@ done_ok "${CTL_CONFIRMED:-Regole confermate. Per averle anche al riavvio: firewa
 # Prima le rotte: tornano anche se le regole danno errore. Se nft non riprende le regole di prima si caricano quelle di avvio, per non restare con quelle in prova
 rollback_now () {
 route_rollback 9>&-
+sites_rollback 9>&-
 geo_nft "$NFT" "$APPLY_PREV" || /usr/libexec/firewallo/firewallo-boot > /dev/null 9>&- || return 1
 sdwan_rollback 9>&-
 rm -f "$APPLY_PREV" "$DEADLINE" "$APPLY_VERSION".*
@@ -1366,7 +1462,7 @@ for a in "$@" ; do
 done
 CMD=${ARGS[0]}
 case "$CMD:${#ARGS[@]}" in
-	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|dos:*|ips:*|route:*|sdwan:*|geo:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
+	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|sites:*|dos:*|ips:*|route:*|sdwan:*|geo:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
 	:*) usage >&2 ; exit 2 ;;
 	status:*|list:*|apply:*|confirm:*|rollback:*|save:*|stop:*|reset:*|ruleset:*|last-start:*|logs:*|export:*) fail 2 "too many arguments for $CMD" ;;
 	*) fail 2 "unknown command '$CMD'" ;;

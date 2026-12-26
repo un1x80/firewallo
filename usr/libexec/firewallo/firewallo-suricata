@@ -7,5 +7,7 @@ if ips_configured ; then
 	ips_build && ips_install
 	[ ! -s "$IPS_DIR/active/suricata.yaml" ] || conf="$IPS_DIR/active/suricata.yaml"
 fi
-echo "$conf" > "$SURICATA_RUN"
-exec /usr/bin/suricata -D -q 0 -c "$conf" --pidfile /run/firewallo-suricata.pid
+#Le firme delle regole su siti e app: a parte, così cambiano senza riprovare quelle dell'IPS
+sites_file
+echo "$conf $SITES_ACTIVE" > "$SURICATA_RUN"
+exec /usr/bin/suricata -D -q 0 -c "$conf" -s "$SITES_ACTIVE" --pidfile /run/firewallo-suricata.pid

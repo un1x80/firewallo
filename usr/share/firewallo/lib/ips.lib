@@ -118,7 +118,7 @@ ips_sync () {
 if ips_on ; then
 	suricata_apply ips || return 1
 elif command -v suricata > /dev/null ; then
-	if grep -v '^[[:space:]]*#' "$DPI_FILE" 2>/dev/null | grep -q 'jump dpi' ; then suricata_apply ips || return 1 ; else systemctl disable --now $DPI_SERVICE ; fi
+	if suricata_needed ; then suricata_apply ips || return 1 ; else systemctl disable --now $DPI_SERVICE ; fi
 fi
 if ips_on ; then systemctl enable --now $IPS_TIMER ; else systemctl disable --now $IPS_TIMER ; fi
 return 0

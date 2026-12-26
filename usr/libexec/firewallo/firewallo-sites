@@ -1,0 +1,401 @@
+#!/usr/bin/python3
+"""Regole su siti e app (firewallo-ctl sites). Una regola per riga in suricata/sites:
+
+on|block|10.0.0.0/24,!10.0.0.5|any|tcp|443|quic|YouTube,example.com|nome
+
+accesa (on/off), azione (block/alert), origine, destinazione, protocollo (any/tcp/udp), porta, quic (rifiuta QUIC) o noquic,
+siti e servizi, nome. Da ogni regola nascono le righe nft che mandano a Suricata quel traffico e le firme che lo guardano,
+legate agli stessi indirizzi e alla stessa porta: due regole non si mischiano.
+"""
+import argparse
+import datetime
+import ipaddress
+import json
+import os
+import re
+import sys
+
+CAMPI = ('on', 'action', 'from', 'to', 'proto', 'port', 'quic', 'sites', 'name')
+SID = 1100001                       # i blocchi vecchi partono da 1000001
+DOMINIO = re.compile(r'(?=.{4,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
+
+
+class Errore(Exception):
+    pass
+
+
+def servizi(percorso):
+    """Nome -> elenco di domini, oppure "@protocollo"."""
+    elenco = {}
+    with open(percorso, encoding='utf-8') as f:
+        for riga in f:
+            if '|' in riga and not riga.startswith('#'):
+                nome, cosa = riga.rstrip('\n').split('|', 1)
+                elenco[nome] = cosa if cosa.startswith('@') else cosa.split()
+    return elenco
+
+
+def indirizzi(testo):
+    """10.0.0.0/24,!10.0.0.5 -> (reti, eccezioni). Senza reti vuol dire tutti."""
+    reti, tranne = [], []
+    for p in filter(None, re.split(r'[\s,]+', testo)):
+        no, p = p.startswith('!'), p.lstrip('!')
+        if p == 'any' and not no:
+            continue
+        try:
+            rete = ipaddress.IPv4Network(p)
+        except ValueError as e:
+            if 'host bits' in str(e):
+                raise Errore("wrong network '%s', maybe %s" % (p, ipaddress.IPv4Network(p, strict=False))) from None
+            raise Errore("wrong address '%s' (IPv4 only)" % p) from None
+        if rete.prefixlen == 0:
+            if no:
+                raise Errore("'!%s' leaves nobody" % p)
+            continue
+        dove = tranne if no else reti
+        if rete not in dove:
+            dove.append(rete)
+    for t in tranne:
+        if reti and not any(t.subnet_of(r) and t != r for r in reti):
+            raise Errore("the exception !%s is not inside the networks" % scritto(t))
+    return reti, tranne
+
+
+def scritto(rete):
+    return str(rete.network_address) if rete.prefixlen == 32 else str(rete)
+
+
+def dominio(testo):
+    """Un sito come lo si incolla dal browser -> example.com. Vale anche per i suoi sottodomini."""
+    d = re.sub(r'^[a-z]+://', '', testo.strip().lower())
+    d = re.split(r'[/?#:]', d)[0].strip('.')
+    d = re.sub(r'^(\*\.|www\.)', '', d)
+    try:
+        d = d.encode('idna').decode()
+    except UnicodeError:
+        raise Errore("wrong site '%s'" % testo) from None
+    if not DOMINIO.fullmatch(d) or re.fullmatch(r'[0-9.]+', d):
+        raise Errore("wrong site '%s': write it like example.com, or a name from the list of services" % testo)
+    return d
+
+
+def leggi(riga, noti):
+    """Riga del file -> regola controllata, con i valori scritti sempre nello stesso modo."""
+    pezzi = [p.strip() for p in riga.rstrip('\n').split('|')]
+    if len(pezzi) != len(CAMPI):
+        raise Errore('%d fields expected' % len(CAMPI))
+    r = dict(zip(CAMPI, pezzi))
+    for campo, buoni in (('on', ('on', 'off')), ('action', ('block', 'alert')), ('proto', ('any', 'tcp', 'udp')), ('quic', ('quic', 'noquic'))):
+        if r[campo] not in buoni:
+            raise Errore("wrong %s '%s'" % (campo, r[campo]))
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,39}', r['name']):
+        raise Errore('name: up to 40 letters, numbers, spaces and _ . -')
+    for campo in ('from', 'to'):
+        reti, tranne = indirizzi(r[campo])
+        r[campo] = ','.join([scritto(x) for x in reti] + ['!' + scritto(x) for x in tranne]) or 'any'
+    m = re.fullmatch(r'any|([0-9]{1,5})(?:[-:]([0-9]{1,5}))?', r['port'])
+    if not m or (m[1] and not 0 < int(m[1]) <= int(m[2] or m[1]) <= 65535):
+        raise Errore("wrong port '%s'" % r['port'])
+    r['port'] = 'any' if not m[1] else str(int(m[1])) + ('-%d' % int(m[2]) if m[2] and int(m[2]) != int(m[1]) else '')
+    minuscoli, siti = {n.lower(): n for n in noti}, []
+    for s in filter(None, (x.strip() for x in r['sites'].split(','))):
+        s = minuscoli.get(s.lower()) or dominio(s)
+        if s not in siti:
+            siti.append(s)
+    if not siti:
+        raise Errore('write at least one site or service')
+    if len(siti) > 100:
+        raise Errore('up to 100 sites in a rule')
+    nomi = [s for s in siti if not str(noti.get(s, '')).startswith('@')]
+    if r['proto'] == 'udp' and nomi:
+        raise Errore("the name of a site is read in TCP connections: '%s' does not work with udp" % nomi[0])
+    r['sites'] = ','.join(siti)
+    return r
+
+
+def riga(r):
+    return '|'.join(r[c] for c in CAMPI)
+
+
+def righe(percorso):
+    try:
+        with open(percorso, encoding='utf-8', errors='replace') as f:
+            return [x.rstrip('\n') for x in f if x.strip() and not x.lstrip().startswith('#')]
+    except FileNotFoundError:
+        return []
+
+
+def leggi_tutte(percorso, noti):
+    """[(testo, regola o None, errore)]"""
+    elenco, nomi = [], set()
+    for t in righe(percorso):
+        try:
+            r = leggi(t, noti)
+            if r['name'].lower() in nomi:
+                raise Errore("there is already a rule named '%s'" % r['name'])
+            nomi.add(r['name'].lower())
+            elenco.append((t, r, ''))
+        except Errore as e:
+            elenco.append((t, None, str(e)))
+    return elenco
+
+
+def nft_indirizzi(campo, testo):
+    reti, tranne = indirizzi(testo)
+    def insieme(x):
+        x = [scritto(i) for i in ipaddress.collapse_addresses(x)]
+        return x[0] if len(x) == 1 else '{ %s }' % ', '.join(x)
+    return ('ip %s %s ' % (campo, insieme(reti)) if reti else '') + ('ip %s != %s ' % (campo, insieme(tranne)) if tranne else '')
+
+
+def nft(r, noti):
+    dove = nft_indirizzi('saddr', r['from']) + nft_indirizzi('daddr', r['to']) or 'meta nfproto ipv4 '
+    l4 = 'meta l4proto ' + ('{ tcp, udp }' if r['proto'] == 'any' else r['proto'])
+    porta = '' if r['port'] == 'any' else ' th dport ' + r['port']
+    yield 'insert rule inet filter FORWARD %s%s%s ct state new counter jump dpi comment "SITES %s"' % (dove, l4, porta, r['name'])
+    if usa_quic(r, noti):
+        yield 'insert rule inet filter FORWARD %sudp dport 443 counter reject comment "SITES_QUIC %s"' % (dove, r['name'])
+
+
+def usa_quic(r, noti):
+    """Serve rifiutare QUIC? Solo per bloccare i nomi dei siti, se la regola guarda la porta 443. Chi segnala soltanto non tocca il traffico."""
+    prima, _, ultima = r['port'].partition('-')
+    return r['quic'] == 'quic' and r['action'] == 'block' and r['proto'] != 'udp' and (r['port'] == 'any' or int(prima) <= 443 <= int(ultima or prima)) and \
+        any(not str(noti.get(s, '')).startswith('@') or noti[s] == '@tls' for s in r['sites'].split(','))
+
+
+def firme(r, noti, sid):
+    azione = 'drop' if r['action'] == 'block' else 'alert'
+    da, a, porta = suricata_indirizzi(r['from']), suricata_indirizzi(r['to']), r['port'].replace('-', ':')
+    for s in r['sites'].split(','):
+        msg = 'msg:"firewallo: %s [%s]"; ' % (r['name'], s)
+        cosa = noti.get(s, [s])
+        if isinstance(cosa, str):
+            # Con il solo protocollo può parlare per primo il server: la regola guarda le due direzioni
+            testa, dentro = (cosa[1:], '') if r['proto'] == 'any' else (r['proto'], 'app-layer-protocol:%s; ' % cosa[1:])
+            yield '%s %s %s any <> %s %s (%s%ssid:%d; rev:1;)' % (azione, testa, da, a, porta, msg, dentro, sid)
+            sid += 1
+            continue
+        for d in cosa:
+            # dotprefix aggiunge un punto davanti al nome letto, endswith lo àncora alla fine: example.com e i suoi sottodomini
+            # Il nome dentro QUIC Suricata non lo legge sempre: basta per segnalare, per bloccare QUIC si rifiuta (usa_quic)
+            for testa, campo, nocase in (('tls', 'tls.sni', 'nocase; '), ('http', 'http.host', ''), ('quic', 'quic.sni', 'nocase; ')):
+                if testa == 'quic' and (r['action'] == 'block' or r['proto'] == 'tcp'):
+                    continue
+                yield '%s %s %s any -> %s %s (%s%s; dotprefix; content:".%s"; %sendswith; sid:%d; rev:1;)' % (
+                    azione, testa, da, a, porta, msg, campo, d, nocase, sid)
+                sid += 1
+
+
+def suricata_indirizzi(testo):
+    reti, tranne = indirizzi(testo)
+    if not reti and not tranne:
+        return 'any'
+    return '[%s]' % ','.join([scritto(x) for x in reti] or ['0.0.0.0/0']) if not tranne else \
+        '[%s,%s]' % (','.join([scritto(x) for x in reti] or ['0.0.0.0/0']), ','.join('!' + scritto(x) for x in tranne))
+
+
+def caricate(percorso):
+    """Le regole da cui è nato il file di firme in uso."""
+    try:
+        with open(percorso, encoding='utf-8') as f:
+            return {x[8:].rstrip('\n') for x in f if x.startswith('# rule: ')}
+    except FileNotFoundError:
+        return set()
+
+
+def build(a):
+    noti = servizi(a.services)
+    sid = SID
+    with open(a.nft, 'w', encoding='utf-8') as n, open(a.rules, 'w', encoding='utf-8') as f:
+        f.write('# Scritto da firewallo da %s: non modificarlo\n' % os.path.basename(a.file))
+        for testo, r, errore in leggi_tutte(a.file, noti):
+            if r is None:
+                print('WRONG RULE SKIPPED: sites: %s: %s' % (testo, errore), file=sys.stderr)
+                continue
+            if r['on'] != 'on':
+                continue
+            f.write('# rule: %s\n' % riga(r))
+            for x in firme(r, noti, sid):
+                f.write(x + '\n')
+                sid += 1
+            for x in nft(r, noti):
+                n.write(x + '\n')
+
+
+def elenca(a):
+    noti, attive = servizi(a.services), caricate(a.active)
+    uscita, scritte = [], set()
+    for n, (testo, r, errore) in enumerate(leggi_tutte(a.file, noti), 1):
+        if r is None:
+            uscita.append({'n': n, 'text': testo, 'error': errore})
+            continue
+        if r['on'] == 'on':
+            scritte.add(riga(r))
+        uscita.append({'n': n, 'text': testo, 'on': r['on'] == 'on', 'action': r['action'], 'from': r['from'], 'to': r['to'], 'proto': r['proto'],
+                       'port': r['port'], 'quic': r['quic'] == 'quic', 'quic_used': usa_quic(r, noti), 'sites': r['sites'].split(','), 'name': r['name'],
+                       'loaded': riga(r) in attive})
+    if a.json:
+        print(json.dumps({'rules': uscita, 'pending': scritte != attive})[1:-1])
+        return
+    for r in uscita:
+        if 'error' in r:
+            print('%5d  %s (%s)' % (r['n'], r['text'], r['error']))
+            continue
+        print('%5d  [%s] %s: %s  %s -> %s%s%s  %s' % (r['n'], 'on' if r['on'] else 'off', r['name'], r['action'], r['from'], r['to'],
+              '' if r['proto'] == 'any' else ' ' + r['proto'], '' if r['port'] == 'any' else ' port ' + r['port'], ', '.join(r['sites'])))
+
+
+def controlla(a):
+    """Una regola nuova o cambiata: stampa la riga da scrivere. --skip: il numero di quella che cambia."""
+    noti = servizi(a.services)
+    r = leggi(a.line, noti)
+    for n, (_, altra, _) in enumerate(leggi_tutte(a.file, noti), 1):
+        if altra and n != a.skip and altra['name'].lower() == r['name'].lower():
+            raise Errore("there is already a rule named '%s'" % r['name'])
+    print(riga(r))
+
+
+# ---------- blocchi della versione precedente ----------
+VECCHIA = re.compile(r'insert rule (?:ip|inet) filter FORWARD ip saddr (\S+) ip daddr (\S+) '
+                     r'(?:meta l4proto (tcp|udp|\{ tcp, udp \})(?: th sport (\S+))?(?: th dport (\S+))?|(tcp|udp) sport (\S+) (?:tcp|udp) dport (\S+))'
+                     r'(?: ct state new)? counter jump dpi comment \\?"([^"\\]+)')
+
+
+def vecchie(a):
+    """Le reti di filter/dpi e i servizi di block.rules -> (regole, resto di filter/dpi, blocchi, resto di block.rules, non traducibili)"""
+    try:
+        with open(a.dpi, encoding='utf-8', errors='surrogateescape') as f:
+            dpi = f.read().splitlines()
+    except FileNotFoundError:
+        dpi = []
+    try:
+        with open(a.block, encoding='utf-8', errors='surrogateescape') as f:
+            block = f.read().splitlines()
+    except FileNotFoundError:
+        block = []
+    nostre = [x for x in block if re.match(r'(drop|reject|alert) .*msg:"firewallo: ', x)]
+    altre = [x for x in block if x not in nostre]
+    bloccati = list(dict.fromkeys(re.search(r'msg:"firewallo: ([^"]*)"', x)[1] for x in nostre))
+    trovate, no = [], []
+    quic = {m[1] for x in dpi if (m := re.search(r'udp dport 443 .*comment \\?"([^"\\]+)_QUIC', x)) and not x.lstrip().startswith('#')}
+    for x in dpi:
+        if x.lstrip().startswith('#') or 'jump dpi' not in x:
+            continue
+        m = VECCHIA.search(x)
+        tutte = (None, 'any', '1-65535')
+        if not m or (m[4] or m[7]) not in tutte or '$' in m[0]:
+            no.append(x.strip())
+            continue
+        porta = m[5] or m[8]
+        proto = m[3] or m[6]
+        trovate.append({'on': 'on', 'action': 'block', 'from': m[1], 'to': m[2], 'proto': 'any' if '{' in proto else proto,
+                        'port': 'any' if porta in tutte else porta, 'quic': 'quic' if m[9] in quic else 'noquic', 'sites': ','.join(bloccati), 'name': m[9]})
+    nomi = {r['name'] for r in trovate}
+    resto, salta = [], False
+    for x in dpi:
+        if salta and (x.startswith('#COMMENT:') or not x.strip()):
+            salta = False
+        if x.startswith('#COMMENT:') and x[9:] in nomi:
+            salta = True
+        if not salta and not any(re.search(r'comment \\?"%s(_QUIC)?\\?"' % re.escape(n), x) for n in nomi if not x.lstrip().startswith('#')):
+            resto.append(x)
+    attive = [x for x in altre if x.strip() and not x.lstrip().startswith('#')]
+    return trovate, resto, bloccati, nostre, altre, no, attive
+
+
+def converti(a):
+    noti = servizi(a.services)
+    trovate, resto, bloccati, nostre, altre, no, attive = vecchie(a)
+    if a.look:
+        print(json.dumps({'networks': [r['name'] for r in trovate], 'blocked': bloccati, 'other': no}))
+        return
+    if no and bloccati:
+        raise Errore('this line of filter/dpi cannot become a rule, change it by hand: %s' % no[0])
+    nuove = []
+    for r in trovate if bloccati else ():
+        # Il nome del sito si legge in TCP: una rete vecchia "solo udp" teneva solo i protocolli
+        if r['proto'] == 'udp':
+            r['sites'] = ','.join(s for s in bloccati if str(noti.get(s, '')).startswith('@'))
+            if not r['sites']:
+                continue
+        nuove.append(riga(leggi(riga(r), noti)))
+    def scrivi(percorso, linee):
+        with open(percorso, 'w', encoding='utf-8', errors='surrogateescape') as f:
+            f.write(''.join(x + '\n' for x in linee))
+    scrivi(a.out + '/sites', nuove)
+    scrivi(a.out + '/block', altre)
+    scrivi(a.out + '/live', nostre)
+    # Regole di Suricata scritte a mano: hanno bisogno del loro traffico, le reti restano
+    if not attive:
+        scrivi(a.out + '/dpi', resto)
+
+
+def hits(a):
+    """Quante volte è scattata ogni regola, e per chi."""
+    da = datetime.datetime.now().astimezone() - datetime.timedelta(seconds=a.since)
+    trovate = {}
+    for percorso in (a.eve + '.1', a.eve):
+        for x in righe_da(percorso):
+            if b'"event_type":"alert"' not in x or b'"firewallo: ' not in x:
+                continue
+            try:
+                e = json.loads(x)
+                m = re.fullmatch(r'firewallo: (.+) \[(.+)\]', e['alert']['signature'])
+                quando = datetime.datetime.strptime(e['timestamp'], '%Y-%m-%dT%H:%M:%S.%f%z')
+            except (ValueError, KeyError, TypeError):
+                continue
+            if not m or quando < da:
+                continue
+            chi, altro = e.get('src_ip', ''), e.get('dest_ip', '')
+            v = trovate.setdefault((m[1], m[2], chi), {'rule': m[1], 'site': m[2], 'from': chi, 'to': altro, 'count': 0, 'blocked': 0, 'last': 0})
+            v['count'] += 1
+            v['blocked'] += e['alert'].get('action') == 'blocked'
+            quando = int(quando.timestamp())
+            if quando >= v['last']:
+                v['last'], v['to'] = quando, altro
+    elenco = sorted(trovate.values(), key=lambda v: -v['last'])[:500]
+    if a.json:
+        print(json.dumps({'ok': True, 'hits': elenco}))
+        return
+    for v in elenco:
+        print('%s %s  %5d  %s [%s]  %s -> %s' % ('X' if v['blocked'] else '!', datetime.datetime.fromtimestamp(v['last']).strftime('%d/%m %H:%M'),
+                                                 v['count'], v['rule'], v['site'], v['from'], v['to']))
+
+
+def righe_da(percorso, massimo=200 * 1024 * 1024):
+    """Le righe di un log, al più gli ultimi 200 MB."""
+    try:
+        f = open(percorso, 'rb')
+    except FileNotFoundError:
+        return
+    with f:
+        dim = f.seek(0, 2)
+        f.seek(max(0, dim - massimo))
+        if dim > massimo:
+            f.readline()
+        yield from f
+
+
+p = argparse.ArgumentParser()
+s = p.add_subparsers(dest='cosa', required=True)
+for nome, fai, campi in (('build', build, 'file services nft rules'), ('list', elenca, 'file services active'), ('check', controlla, 'file services line'),
+                         ('convert', converti, 'services dpi block'), ('hits', hits, 'eve')):
+    q = s.add_parser(nome)
+    q.set_defaults(fai=fai)
+    for c in campi.split():
+        q.add_argument('--' + c, required=True)
+    if nome in ('list', 'hits'):
+        q.add_argument('--json', action='store_true')
+    if nome == 'check':
+        q.add_argument('--skip', type=int, default=0)
+    if nome == 'convert':
+        q.add_argument('--look', action='store_true')
+        q.add_argument('--out', default='')
+    if nome == 'hits':
+        q.add_argument('--since', type=int, required=True)
+a = p.parse_args()
+try:
+    a.fai(a)
+except Errore as e:
+    sys.exit(str(e))

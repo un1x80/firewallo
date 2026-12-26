@@ -81,7 +81,30 @@ replace a NAT rule, without moving it
 move a NAT rule
 .TP
 .BR "nat del" " \fInumber\fR"
-.SS DPI (experimental, IPv4 only)
+.SS Sites and apps (experimental, IPv4 only)
+.TP
+.B sites
+rules on sites and apps: loaded or not, and whether Suricata is using them
+.TP
+.BR "sites add" " \fIname\fR " block " | " alert " \fIsites\fR [" from " \fIaddresses\fR] [" to " \fIaddresses\fR] [" tcp " | " udp "] [" port " \fIport\fR] [" noquic "] [" off ]
+Sites are separated by commas: a domain, with its subdomains, or a name of
+.BR "sites services" .
+Addresses too, with ! for the exceptions, e.g. 10.0.0.0/24,!10.0.0.5. A connection is blocked if any rule blocks it, in any order.
+Browsers use QUIC (UDP 443), where the name of the site is not seen: it is rejected for that source and destination, for all sites, unless
+.B noquic
+is given.
+.TP
+.BR "sites edit" " \fIn\fR ..., " "sites on" " | " off " | " del " \fIn\fR"
+change a rule. All of these need apply; without a confirm the previous rules of Suricata come back too
+.TP
+.BR "sites hits 1h" " | " 1d " | " 1w
+what the rules blocked or reported
+.TP
+.B sites convert
+turn the blocks of dpi into rules with the same effect. It also happens by itself with the first sites add
+.PP
+The name of a site is read in the TLS or HTTP request: a VPN or an encrypted name (ECH) gets around the rules. While Suricata is stopped the traffic passes.
+.SS DPI, blocks of the previous version (IPv4 only)
 .TP
 .B dpi
 traffic sent to Suricata, blocked services, services that can be blocked
@@ -244,7 +267,7 @@ for example
 .BR read " \fIfile\fR"
 .TP
 .BR write " \fIfile md5 content\fR"
-read or replace a whole file: a zone, dpi, conf, nat, mangle, routes (the static routes), route (your own script), interfaces, sysctl.
+read or replace a whole file: a zone, dpi, conf, nat, mangle, routes (the static routes), route (your own script), interfaces, sysctl, sites (the rules on sites and apps).
 .I md5
 is that of the current content, or new; the content is in base64. The network interfaces and the kernel settings
 change at the next boot

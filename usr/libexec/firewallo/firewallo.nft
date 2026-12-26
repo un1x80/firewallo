@@ -338,6 +338,7 @@ esegui $DIRCONF/nat/firewallo.nat
 #Setup dpi suricata rules
 if [ "$NFT" != "" ] ; then
 esegui $DIRCONF/filter/dpi
+sites_nft
 fi
 
 ############################
@@ -602,6 +603,8 @@ rm -f $FILEREGOLE
 #Rotte statiche: dopo le regole, se queste non si caricano non cambia niente
 route_load
 sdwan_load
+#Firme delle regole su siti e app: come le rotte
+sites_load
 echo "Firewall setting are finish...                                  ...OK"
 }
 
@@ -654,7 +657,7 @@ ERRORI=$(mktemp)
 trap 'rm -f "$ERRORI"' EXIT
 
 #start, stop e reset dal menù valgono come scelta definitiva: le regole di prima di "firewallo-ctl apply" non tornano più
-[ "$FIREWALLO_APPLY" = yes ] || case "$1" in start|stop|reset) rm -f "$APPLY_PREV" "$ROUTE_PREV" "$SDWAN_PREV" ;; esac
+[ "$FIREWALLO_APPLY" = yes ] || case "$1" in start|stop|reset) rm -f "$APPLY_PREV" "$ROUTE_PREV" "$SDWAN_PREV" "$SITES_PREV" ;; esac
 
 case "$1" in
    'start')

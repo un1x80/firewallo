@@ -225,6 +225,11 @@ if [ "$running" != "" ] && ! sdwan_saved ; then
 	pending=0
 fi
 
+if [ "$running" != "" ] && ! sites_saved ; then
+	color_text "red" "${SAVE_SITES:-Regole su siti e app non salvate: al boot tornano quelle di prima. Usa saveconf.}"
+	pending=0
+fi
+
 if [ -s "$saved" ] && ! systemctl is-enabled --quiet "$service" 2>/dev/null ; then
 	color_text "red" "$service ${SAVE_BOOT_OFF:-è disattivato: al boot le regole salvate non si caricano. Usa saveconf.}"
 	pending=0
@@ -266,6 +271,7 @@ systemctl disable iptables-restore.service 2>/dev/null #lo creavano le versioni 
 systemctl enable firewallo.service || return 1
 route_save || return 1
 sdwan_save || return 1
+sites_save || return 1
 color_text "green" "${SAVE_DONE:-Regole salvate in} $saved"
 }
 
@@ -318,7 +324,7 @@ exec journalctl -q -k -f --no-tail --after-cursor="$cur" > >(grep --line-buffere
 }
 
 ############ DPI (Suricata) ############
-#Le regole in filter/dpi (scritte da magic_dpi.sh) fanno "jump dpi" da FORWARD: dpi segna la connessione
+#Le regole in filter/dpi (quelle di "firewallo-ctl dpi add" e delle versioni precedenti; le nuove sono in sites.lib) fanno "jump dpi" da FORWARD: dpi segna la connessione
 #(ct mark) e torna indietro, così il pacchetto passa comunque dalle catene di zona.
 #dpi_queue è agganciata a forward dopo FORWARD (priority 10): ci arriva solo quello che il firewall ha accettato,
 #e i pacchetti delle connessioni segnate vanno a Suricata in entrambe le direzioni (andata e risposte).
@@ -446,7 +452,8 @@ suricata_apply () { # [ips]
         out=$(ips_build 2>&1) || { color_text "red" "${IPS_BUILD_FAILED:-Non riesco a scrivere le regole per IPS:}" ; echo "$out" | tail -3 ; [ "$1" = ips ] || cp -p "$DPI_RULES.bck" "$DPI_RULES" ; return 1 ; }
         conf="$IPS_DIR/new/suricata.yaml"
     fi
-    if ! out=$(suricata -T -c "$conf" 2>&1) ; then
+    sites_file
+    if ! out=$(suricata -T -c "$conf" -s "$SITES_ACTIVE" 2>&1) ; then
         [ "$1" = ips ] || cp -p "$DPI_RULES.bck" "$DPI_RULES"
         color_text "red" "${DPI_TEST_FAILED:-Regole non valide, rimesse quelle di prima:}"
         echo "$out" | grep -iE 'error|err:' | tail -5
@@ -456,12 +463,7 @@ suricata_apply () { # [ips]
         ips_install || return 1
         conf="$IPS_DIR/active/suricata.yaml"
     fi
-    #Con le firme dell'IPS l'avvio dura anche un minuto: non si aspetta (--no-block)
-    case "$(suricata_state)" in
-        active) if [ "$(cat "$SURICATA_RUN" 2>/dev/null || echo "$SURICATA_YAML")" = "$conf" ] ; then systemctl reload $DPI_SERVICE ; else systemctl restart --no-block $DPI_SERVICE ; fi ;;
-        activating|reloading) systemctl restart --no-block $DPI_SERVICE ;;
-        *) if ips_on ; then systemctl enable $DPI_SERVICE && systemctl start --no-block $DPI_SERVICE ; else systemctl enable --now $DPI_SERVICE ; fi ;;
-    esac && color_text "green" "${DPI_APPLIED:-Regole di Suricata applicate.}"
+    suricata_restart "$conf" && color_text "green" "${DPI_APPLIED:-Regole di Suricata applicate.}"
 }
 
 #Avvisi sul DPI per il menù: stampa solo se c'è qualcosa che non va
@@ -472,7 +474,7 @@ n=$($NFT list chain inet filter FORWARD 2>/dev/null | grep -c 'jump dpi')
 [ "$n" -gt 0 ] || return 0
 if ! systemctl is-active --quiet $DPI_SERVICE 2>/dev/null ; then
 	color_text "red" "${DPI_SURICATA_DOWN:-DPI: Suricata è fermo, il traffico delle regole DPI passa senza controllo:} $n"
-elif [ "$(grep -cE '^[[:space:]]*(drop|reject|alert|pass)' "$DPI_RULES" 2>/dev/null)" = "0" ] ; then
+elif ! grep -qsE '^[[:space:]]*(drop|reject|alert|pass)' "$DPI_RULES" "$SITES_ACTIVE" ; then
 	color_text "yellow" "${DPI_NO_RULES:-DPI: Suricata non ha regole di blocco (networkdpi-experimental -> Protocol block).}"
 fi
 }
@@ -488,4 +490,5 @@ else return 1 ; fi
 source "$(dirname "${BASH_SOURCE[0]}")/ips.lib"
 source "$(dirname "${BASH_SOURCE[0]}")/route.lib"
 source "$(dirname "${BASH_SOURCE[0]}")/sdwan.lib"
+source "$(dirname "${BASH_SOURCE[0]}")/sites.lib"
 source "$(dirname "${BASH_SOURCE[0]}")/geo.lib"

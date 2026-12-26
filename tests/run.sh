@@ -53,9 +53,9 @@ $NFT add rule ip nat POSTROUTING oifname "$WANIF_1" ip saddr 10.1.1.0/24 counter
 nft add rule ip nat POSTROUTING oifname "$VPNIF_1" ip saddr 10.2.2.0/24 counter masquerade comment \"CON_VPNIF\"
 for r in $LANRANGE; do nft add rule ip nat POSTROUTING oifname "$WANIF_1" ip saddr $r counter masquerade comment \"CON_LANRANGE\"; done
 N
-# regola DPI come la scrive magic_dpi.sh
+# regola DPI come la scriveva il menù (vecchia)
 printf '\nnft "insert rule ip filter FORWARD ip saddr 10.0.0.0/8 ip daddr 10.1.1.1/32 tcp sport 1-65535 tcp dport 80 counter jump dpi comment \\"DPI_WEB\\""\n' >> "$W/vars/etc/firewallo/filter/dpi"
-# regola DPI come la scrive oggi magic_dpi.sh (dpi_rule), con blocco QUIC
+# regola DPI come la scrive dpi_rule, con blocco QUIC
 bash -c '. "$1/usr/share/firewallo/lib/firewallo.lib" >/dev/null 2>&1; dpi_rule 10.0.0.0/8 0.0.0.0/0 both any 443 DPI_NUOVA quic' x "$REPO" > "$W/dpi_nuova"
 printf '\n' >> "$W/vars/etc/firewallo/filter/dpi"; cat "$W/dpi_nuova" >> "$W/vars/etc/firewallo/filter/dpi"
 # atomico: le regole sbagliate si saltano, le altre si caricano tutte e il firewall parte sempre
@@ -1195,6 +1195,141 @@ g "Suricata fermo: il traffico passa" fermo 'wan2dmz:si wan2fw:si lan2wan:si dmz
 check "Suricata fermo: detto in status" json fermo.json 'any(m["level"]=="error" and m["text"].startswith("IPS") for m in d["messages"])'
 else
     echo "  (mancano suricata o ip: salto le prove IPS)"
+fi
+
+# ---------- Regole su siti e app ----------
+echo "== Regole su siti e app (firewallo-ctl sites)"
+# Stesse reti e stessi programmi finti dell'IPS. Il server risponde "si" a tutto: conta solo se la richiesta passa
+I=$C; prepare siti; C=$W/siti; for v in "WANIF v0" "DMZIF d0" "LANIF l0" "VPNIF " "LANRANGE 10.9.3.0/24" "DMZRANGE 10.9.2.0/24"; do set_conf siti ${v%% *} "${v#* }"; done
+sed -i '/^unix-command:/,/enabled:/ s/enabled: yes/enabled: no/' "$C/etc/firewallo/suricata/suricata.yaml"
+for z in lan2wan dmz2wan; do sed -i 's/^TCPPORT=.*/TCPPORT="80 443 8080"/; s/^UDPPORT=.*/UDPPORT="443 5000"/' "$C/etc/firewallo/filter/$z"; done
+mkdir -p "$C/bin" "$C/run" "$C/var/lib/firewallo" "$C/var/log/firewallo/suricata"; : > "$C/etc/firewallo/suricata/block.rules"
+for f in bin/systemctl bin/suricata-update; do sed "s#$I/#$C/#g" "$I/$f" > "$C/$f"; done
+# come systemd: Suricata non eredita i canali aperti di chi lo avvia, o "$(...)" lo aspetterebbe
+sed -i '2i for f in /proc/$$/fd/*; do f=${f##*/}; [ $f -le 2 ] || [ $f = 255 ] || eval "exec $f>\&-"; done' "$C/bin/systemctl"; cp "$I/firme.rules" "$C"
+printf '#!/bin/bash\nexit 0\n' > "$C/bin/systemd-run"; chmod +x "$C"/bin/*
+cat > "$C/server.py" <<'P'
+import socket,threading
+def tcp(c):
+    try: c.recv(4096); c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nsi"); c.close()
+    except OSError: pass
+def ascolta(p):
+    s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("",p)); s.listen(50)
+    while True: threading.Thread(target=tcp,args=(s.accept()[0],),daemon=True).start()
+def udp(p,a):
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind((a,p))
+    while True: s.sendto(b"si",s.recvfrom(4096)[1])
+for f,*p in ((ascolta,80),(ascolta,443),(ascolta,8080),*((udp,p,"10.9.1.%d"%a) for p in (443,5000) for a in (2,3))): threading.Thread(target=f,args=p).start()
+P
+# chiedi2.py origine destinazione porta tls|http|udp sito ... : più richieste insieme, una riga con le risposte
+cat > "$C/chiedi2.py" <<'P'
+import socket,ssl,sys,concurrent.futures as cf
+def una(r):
+    da,a,porta,come,sito=r.split(",")
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM if come=="udp" else socket.SOCK_STREAM); s.settimeout(1.5); s.bind((da,0))
+    if come=="tls":
+        i,o=ssl.MemoryBIO(),ssl.MemoryBIO(); t=ssl.create_default_context().wrap_bio(i,o,server_hostname=sito)
+        try: t.do_handshake()
+        except ssl.SSLWantReadError: pass
+        dati=o.read()
+    else: dati=("GET / HTTP/1.1\r\nHost: %s\r\n\r\n"%sito).encode() if come=="http" else b"x"
+    try: s.connect((a,int(porta))); s.sendall(dati); return "1" if s.recv(999) else "0"
+    except OSError: return "0"
+print("".join(cf.ThreadPoolExecutor(20).map(una,sys.argv[1:])))
+P
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH"
+ctl() { usr/sbin/firewallo-ctl "$@"; }
+no() { ctl "$@" >> no.out 2>&1; echo "$?" >> no.rc; }
+start() { bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; }
+for z in v d l; do unshare -n sleep 100 & eval "N$z=$!"; done; sleep .4
+sysctl -qw net.ipv4.ip_forward=1; ip link set lo up; n=1
+for z in v d l; do
+    eval "p=\$N$z"; ip link add ${z}0 type veth peer name ${z}1 netns $p; ip addr add 10.9.$n.1/24 dev ${z}0; ip link set ${z}0 up
+    nsenter -t $p -n sh -c "ip link set lo up; ip addr add 10.9.$n.2/24 dev ${z}1; ip addr add 10.9.$n.3/24 dev ${z}1; ip link set ${z}1 up; ip route add default via 10.9.$n.1"; n=$((n+1))
+done; (cd /; exec nsenter -t $Nv -n python3 -I "$OLDPWD/server.py") & sleep .6
+L=10.9.3.2; M=10.9.3.3; D=10.9.2.2; X=10.9.1.2; Y=10.9.1.3
+lan() { nsenter -t $Nl -n python3 -I chiedi2.py "$@"; }
+dmz() { nsenter -t $Nd -n python3 -I chiedi2.py "$@"; }
+# le stesse 12 richieste a ogni giro. LAN: 1 example.com 2 sottodominio 3 notexample.com 4 altro indirizzo della LAN 5 http 6 http 8080 7 facebook 8 facebook verso Y
+# 9 QUIC 10 altro udp, poi DMZ: 11 example.com 12 facebook
+giro() { echo "$(lan $L,$X,443,tls,example.com $L,$X,443,tls,a.b.Example.com $L,$X,443,tls,notexample.com $M,$X,443,tls,example.com $L,$X,80,http,example.com $L,$X,8080,http,example.com \
+    $L,$X,443,tls,www.facebook.com $L,$Y,443,tls,www.facebook.com $L,$X,443,udp,- $L,$X,5000,udp,-)$(dmz $D,$X,443,tls,example.com $D,$X,443,tls,www.facebook.com)" > "giro_$1"; }
+A
+cp "$C/prova.sh" "$C/reti.sh"; cat > "$C/prova.sh" <<'A'
+. ./reti.sh
+start; nft list ruleset > spento; ctl --json sites > spento.json; giro spento
+no sites add; no sites add x block; no sites add x boh a.it; no sites add x block a; no sites add x block a.it from 10.0.0.1/24; no sites add x block a.it from '10.0.0.0/24,!10.1.0.1'
+no sites add x block a.it port 99999; no sites add x block a.it udp; no sites add 'x|y' block a.it; no sites add 'x"y' block a.it; no sites add x block $'a.it\non|block'; no sites add x block a.it from fd00::1; no sites del 1; no sites on x; no sites convert; no sites hits 5m; no sites pippo
+ls etc/firewallo/suricata > file_no
+ctl --json sites add "no social" block https://www.example.com/pagina from "10.9.3.0/24,!$M" port 443 > add.json; ctl --json sites > scritte.json; giro scritte
+ctl --json apply > apply.json; giro prima; ctl --json sites > dopo.json; ctl --json status > nonsalvate.json; ctl confirm > /dev/null; ctl save > salva.out 2>&1; ctl --json status > salvate.json
+# seconda regola, provata e non confermata: tornano le firme di prima
+ctl sites add spia alert Facebook to $Y > /dev/null; ctl sites add web8080 block "HTTP - tutto il web in chiaro" from $L tcp port 8000-8080 noquic > /dev/null
+ctl apply > /dev/null; giro tre; sleep 1.2; ctl --json sites hits 1h > hits.json; ctl sites hits 1h > hits.txt
+ctl rollback > /dev/null; giro tornate; ctl apply > /dev/null; ctl confirm > /dev/null
+no sites add NO\ SOCIAL block a.it; ctl sites edit 1 "no social" block example.com,Facebook from $L port 443 > edit.out; ctl sites off 3 > /dev/null; ctl --json apply > apply2.json; giro cambiate; ctl confirm > /dev/null
+# avvio della macchina: regole e firme salvate, anche se dopo ne sono state provate altre
+nft flush ruleset; systemctl disable --now firewallo-suricata; bash usr/libexec/firewallo/firewallo-boot; systemctl start firewallo-suricata; giro avvio
+# insieme all'IPS
+sed -i 's/^IPS_ZONES=.*/IPS_ZONES="lan2wan"/' etc/firewallo/firewallo.conf; ctl ips update > ips.out 2>&1; ctl ips block >> ips.out 2>&1; start; giro ips; ctl --json ips alerts 1h > ips_alerts.json
+ctl ips off > /dev/null 2>&1
+# riga sbagliata a mano: saltata e detta, le altre valgono
+echo 'on|block|boh|any|any|any|quic|a.it|rotta' >> etc/firewallo/suricata/sites; ctl --json sites > rotta.json; ctl --json apply > rotta_apply.json; giro rotta; ctl confirm > /dev/null; ctl sites del 4 > /dev/null
+ctl version save con_regole > /dev/null
+# tolte tutte: Suricata si spegne e il traffico passa
+ctl sites del 1 > /dev/null; ctl sites del 1 > /dev/null; ctl sites del 1 > /dev/null; start; giro tolte; nft list ruleset > rispento; systemctl is-active firewallo-suricata > stato_tolte
+kill $(jobs -p) 2>/dev/null
+A
+# seconda parte, in una copia: le due vanno insieme
+cat > "$C/vecchi.sh" <<'A'
+. ./reti.sh
+# blocchi della versione precedente: la LAN solo sulla 80 e senza QUIC, la DMZ tutta con QUIC, una rete a mano; convertiti, stesso traffico
+ctl dpi add UFFICIO 10.9.3.0/24 0.0.0.0/0 tcp port 80 noquic > /dev/null; ctl dpi add DMZ_TUTTA 10.9.2.0/24 $X > /dev/null; ctl dpi block Facebook > dpi.out 2>&1
+start; ctl version save vecchi > /dev/null; ctl save > /dev/null 2>&1
+vecchi() { echo "$(lan $L,$X,80,http,www.facebook.com $L,$X,443,tls,www.facebook.com $L,$X,80,http,altro.it)$(dmz $D,$X,443,tls,www.facebook.com $D,$X,80,http,www.facebook.com $D,$Y,443,tls,www.facebook.com $D,$X,443,udp,- $D,$Y,443,udp,-)" > "$1"; }
+vecchi v1; ctl --json sites > vecchi.json; ctl --json sites convert > convert.json; ctl --json sites > convertiti.json; systemctl reload firewallo-suricata; vecchi v2; ctl --json apply > apply3.json; vecchi v3; ctl rollback > /dev/null; vecchi v4; ctl apply > /dev/null; ctl confirm > /dev/null
+no dpi add ALTRA 10.0.0.0/8 0.0.0.0/0; no dpi block YouTube; cat etc/firewallo/suricata/block.rules etc/firewallo/filter/dpi > resto_vecchi
+# tornare a prima della conversione: solo i blocchi vecchi, non tutti e due
+v=$(ctl --json version | python3 -I -c 'import json,sys; print([x["n"] for x in json.load(sys.stdin)["versions"] if x["text"]=="vecchi"][0])'); ctl version restore $v > restore.out 2>&1; start; vecchi v5; ctl --json sites > tornati.json
+# il menù: solo domande
+echo $'dal menu\nYouTube,x.it\n\n\ntcp\n443\nalert\nn' | bash -c 'PATH="$PWD/usr/sbin:$PATH" bash usr/share/firewallo/bin/wiz/magic_sites.sh' > wiz.out 2>&1; tail -1 etc/firewallo/suricata/sites > wiz_riga
+systemctl disable --now firewallo-suricata; ctl --json status > fermo.json
+kill $(jobs -p) 2>/dev/null
+A
+if command -v suricata >/dev/null && command -v ip >/dev/null; then
+O=$W/siti_vecchi; cp -r "$C" "$O"; grep -rlIF "$C/" "$O" | xargs sed -i "s#$C/#$O/#g"
+( cd "$O" && timeout 110 unshare -rnmp --fork --mount-proc bash vecchi.sh ) > "$O/out" 2>&1 &
+( cd "$C" && timeout 110 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1; wait $!
+g() { check "$1" grep -qx "$3" "$C/giro_$2"; }
+s() { check "$1" grep -qx "$3" "$C/$2"; }
+g "senza regole: passa tutto" spento 111111111111
+check "senza regole: niente in più nel firewall, Suricata non serve" bash -c "! grep -q SITES '$C/spento' && grep -q '\"rules\": \[\]' '$C/spento.json'"
+check "comandi sbagliati: rifiutati, nessun file creato" bash -c "[ \"\$(head -17 '$C/no.rc' | tr -d '\n')\" = 22111111212112122 ] || { tr -d '\n' < '$C/no.rc' >&2; false; } && ! grep -qx sites '$C/file_no'"
+check "add: sito incollato dal browser" json add.json 'd["n"]==1' && check "add: scritta, non ancora attiva" json scritte.json 'd["rules"][0]["sites"]==["example.com"] and d["pending"] and not d["rules"][0]["loaded"]'
+g "prima di apply non cambia niente" scritte 111111111111
+g "origine, eccezione, sottodomini e porta: bloccato solo quello che deve" prima 001111110111
+check "apply: niente saltato; attiva, e letta da Suricata" bash -c "grep -q '\"skipped\":\[\]' '$C/apply.json' && grep -q '\"loaded\": true' '$C/dopo.json' && grep -q '\"pending\": false' '$C/dopo.json' && grep -q '\"ready\":true' '$C/dopo.json'"
+check "status: da salvare, poi salvate" bash -c "grep -q '\"saved\":false' '$C/nonsalvate.json' && grep -q '\"saved\":true' '$C/salvate.json'"
+g "destinazione, app e porte: la regola che segnala non blocca" tre 001110110111
+check "hits: chi, che sito, quale regola" json hits.json 'sorted((x["rule"],x["site"],x["from"],x["blocked"]>0) for x in d["hits"] if x["rule"]!="web8080")==[("no social","example.com","10.9.3.2",True),("spia","Facebook","10.9.3.2",False)] and any(x["rule"]=="web8080" for x in d["hits"])'
+g "rollback: tornano le firme di prima" tornate 001111110111
+g "edit e off: valgono dopo apply" cambiate 001111000111
+g "avvio della macchina: quelle salvate" avvio 001111110111
+g "insieme all'IPS: stesso effetto" ips 001111000111
+check "gli avvisi dell'IPS non contano i siti" json ips_alerts.json 'not any("firewallo" in x["name"] for x in d["alerts"])'
+check "riga sbagliata: saltata e detta" bash -c "grep -q 'wrong address' '$C/rotta.json' && grep -q 'sites: on|block|boh' '$C/rotta_apply.json'"
+g "riga sbagliata: le altre valgono" rotta 001111000111
+g "tolte tutte: passa tutto" tolte 111111111111
+check "tolte tutte: niente resta, Suricata spento" bash -c "! grep -q SITES '$C/rispento' && grep -qx inactive '$C/stato_tolte'"
+C=$O
+s "blocchi vecchi: come sono sempre stati" v1 01100101
+check "convert: due regole, con le loro porte" json convertiti.json '[(r["name"],r["from"],r["to"],r["proto"],r["port"],r["quic"],r["sites"]) for r in d["rules"]]==[("DMZ_TUTTA","10.9.2.0/24","10.9.1.2","any","any",True,["Facebook"]),("UFFICIO","10.9.3.0/24","any","tcp","80",False,["Facebook"])] or [r["name"] for r in d["rules"]]==["UFFICIO","DMZ_TUTTA"]'
+check "convert: stesso traffico, prima e dopo apply e rollback" bash -c "for i in 2 3 4 5; do cmp '$C/v1' '$C/v'\$i || exit 1; done"
+check "convert: dei vecchi blocchi non resta niente, e non se ne aggiungono" bash -c "! grep -q 'firewallo: \|jump dpi' '$C/resto_vecchi' && [ \"\$(tail -2 '$C/no.rc' | tr -d '\n')\" = 11 ]"
+check "version restore: tornano i vecchi e le regole nuove si tolgono" json tornati.json 'd["rules"]==[] and d["old"]["blocked"]==["Facebook"] and sorted(d["old"]["networks"])==["DMZ_TUTTA","UFFICIO"]'
+check "menù: regola scritta con le domande" grep -qx 'on|alert|10.9.3.0/24|any|tcp|443|noquic|YouTube,x.it|dal menu' "$C/wiz_riga"
+check "Suricata fermo: detto in status" grep -q 'Suricata' "$C/fermo.json"
 fi
 
 # ---------- Controllo di firewallo.conf ----------

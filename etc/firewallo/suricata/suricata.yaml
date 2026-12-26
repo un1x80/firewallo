@@ -2,7 +2,7 @@
 ---
 # Suricata per il DPI di firewallo: legge la coda NFQUEUE 0 (firewallo-suricata.service: -q 0).
 # In coda vanno solo le connessioni scelte in "Network dpi Filter" e già accettate dal firewall.
-# Le regole sono in block.rules, scritte da "Protocol block" (magic_suricata.sh).
+# Le regole sono in block.rules, più quelle di "firewallo-ctl sites", che si aggiungono da sole.
 # È separato da /etc/suricata/suricata.yaml, che è del pacchetto suricata.
 
 vars:

@@ -295,9 +295,9 @@ function show_menu {
     echo "  Network Deep Packet Inspection      "
     echo "======================================"
     color_text "yellow" "${DPI_EXPERIMENTAL:-EXPERIMENTAL}"
-    echo "1) Protocol block (Suricata rules)"
-    echo "2) Network dpi Filter (traffic sent to Suricata)"
-    echo "3) Network dpi rules: list and remove"
+    echo "1) Sites and apps: rules"
+    echo "2) Sites and apps: add a rule"
+    echo "3) Sites and apps: turn on, turn off, remove"
     echo "4) IPS: attacks, by zone"
     echo "q) Exit"
     echo "======================================"
@@ -309,32 +309,20 @@ function show_menu {
 #    $DIRBIN/wiz/magic_filter.sh
 #}
 
-function suricata_wizard {
-    $DIRBIN/wiz/magic_suricata.sh ;
-}
-
-function dpi_wizard {
-    $DIRBIN/wiz/magic_dpi.sh ;
-}
-
-#Elenco delle regole di filter/dpi, con rimozione
-function dpi_rules_menu {
-    local names choice
-    mapfile -t names < <(dpi_rule_list)
-    if [ ${#names[@]} = 0 ] ; then
-        echo "${DPI_RULES_NONE:-Nessuna regola DPI.}"
-    else
-        PS3="${DPI_RULES_PS3:-Numero della regola da togliere, 0 per uscire: }"
-        select choice in "${names[@]}" ; do
-            [ "$REPLY" = "0" ] && break
-            if [ -n "$choice" ] ; then
-                dpi_rule_remove "$choice" && color_text "green" "${DPI_RULE_REMOVED:-Regola tolta:} $choice"
-                color_text "yellow" "${DPI_APPLY:-Per applicare: restart, poi saveconf.}"
-                break
-            fi
-        done
-    fi
-    read -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
+#Regole su siti e app: gli stessi comandi di firewallo-ctl
+function sites_menu {
+    local n
+    case "$1" in
+        list) firewallo-ctl sites | less -FRX ;;
+        add) $DIRBIN/wiz/magic_sites.sh ;;
+        *)
+            firewallo-ctl sites
+            read -r -p "${SITES_ASK_N:-Numero della regola, invio per uscire:} " n
+            [ "$n" = "" ] && return
+            read -r -p "on/off/del: " opt
+            case "$opt" in on|off|del) firewallo-ctl sites "$opt" "$n" ;; esac ;;
+    esac
+    read -r -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
 }
 
 #IPS: gli stessi comandi di firewallo-ctl
@@ -371,15 +359,15 @@ do
     case $option in
         1)
             banner_show #Visualizza il banner
-            suricata_wizard
+            sites_menu list
             ;;
         2)
             banner_show #Visualizza il banner 
-            dpi_wizard
+            sites_menu add
             ;;
         3)
             banner_show #Visualizza il banner
-            dpi_rules_menu
+            sites_menu change
             ;;
         4)
             banner_show #Visualizza il banner
@@ -591,6 +579,7 @@ echo "EDITOR: $EDITOR --- MENU MAIN ---"
 save_status
 check_conf
 dpi_status
+sites_status
 ips_status
 
 #Opzioni del menu

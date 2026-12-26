@@ -49,6 +49,10 @@ The release notes on GitHub are taken from here.
 - **Static routes**: `firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254`, then `apply`. They are part of apply, confirm, save and of
   the versions: without a confirm the previous routes come back. They return by themselves when an interface goes down and up.
   Routes of the system, DHCP and VPNs are never touched. Your script `route/firewallo.route` still runs at every start.
+- **Rules on sites and apps (experimental), each with its source, destination and port.** `firewallo-ctl sites add "no social" block Facebook,example.com from 10.0.0.0/24,!10.0.0.5 port 443`,
+  then `apply`: services of the list or domains of yours, `block` or `alert`, on or off, and `sites hits 1d` to see who was stopped. They are part of apply, confirm, save
+  and of the versions. The old blocks, one list for all the networks sent to Suricata, keep working until `sites convert` or the first new rule turns them into rules with the same effect;
+  from then on `dpi add` and `dpi block` are no longer accepted. In the menu, `networkdpi-experimental` now asks for these rules. IPv4 only.
 - **IPS (experimental), by zone.** Suricata checks the connections of the zones you choose against the Emerging Threats Open signatures:
   `firewallo-ctl ips update`, `ips zone wan2dmz lan2wan on`, `ips alert`, then `apply`. It is off until you turn it on. `alert` only reports;
   `block` also blocks the serious and reliable signatures: **use `alert` first and look at `ips alerts`**. It uses the Suricata of the DPI,

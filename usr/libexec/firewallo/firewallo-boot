@@ -3,6 +3,9 @@
 # Se nft le rifiuta non si resta aperti: si parte dalla configurazione in /etc/firewallo.
 RULES="/var/lib/firewallo/rules.nft"
 source /usr/share/firewallo/lib/geo.lib
+#Le firme delle regole su siti e app vanno con le regole salvate. Suricata parte dopo
+SITES="/var/lib/firewallo/sites"
+[ ! -e "$SITES/saved.rules" ] || cp -p "$SITES/saved.rules" "$SITES/active.rules"
 geo_nft /usr/sbin/nft "$RULES" && exit 0
 echo "firewallo: $RULES not loaded, starting from /etc/firewallo" >&2
 exec /usr/libexec/firewallo/firewallo.nft start
