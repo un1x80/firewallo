@@ -1,0 +1,11 @@
+[Unit]
+Description=Country addresses for the Firewallo rules
+
+# The lists change once a month: on the other days nothing is downloaded
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

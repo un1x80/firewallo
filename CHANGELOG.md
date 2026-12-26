@@ -37,6 +37,9 @@ The release notes on GitHub are taken from here.
   **From the DMZ to the LAN or the VPN, and from the WAN inwards, they are closed unless a rule opens them**, for example
   `firewallo-ctl add dmz2lan rule "icmp type echo-request accept"`. Pings to the firewall itself and ICMP errors work as before.
 - Logs in the menu: `live` shows the last 20 lines of the chosen chain and then the new ones; `dnserv` is in the list.
+- **Rules by country**: `firewallo-ctl geo accept wan2fw from IT tcp dport 22`, `geo block wan2fw from RU,CN`, `!IT` for everybody but
+  Italy, also with source and dest addresses. For IPv4 and IPv6. The lists come from [DB-IP](https://db-ip.com) (CC BY 4.0), are downloaded with
+  the first rule and then once a month. A country is an estimate and easy to get around: it is not a protection by itself.
 - **Static routes**: `firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254`, then `apply`. They are part of apply, confirm, save and of
   the versions: without a confirm the previous routes come back. They return by themselves when an interface goes down and up.
   Routes of the system, DHCP and VPNs are never touched. Your script `route/firewallo.route` still runs at every start.

@@ -17,7 +17,9 @@ Depends: iproute2,
          nftables,
          procps,
          ${misc:Depends}
-Recommends: python3,
+Recommends: ca-certificates,
+            curl | wget,
+            python3,
             suricata,
             suricata-update
 Description: zone-based firewall manager for nftables with a text menu

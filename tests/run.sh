@@ -796,6 +796,99 @@ check "tutte tolte: quelle del sistema restano" bash -c "[ ! -s '$C/finite' ] &&
 check "write routes: scrive, e rifiuta una riga sbagliata" bash -c "grep -q '\"ok\":true' '$C/write.json' && [ \"\$(tail -1 '$C/no.rc')\" = 1 ]"
 check "regole non caricate: le rotte non cambiano" test ! -s "$C/rotto"
 
+# ---------- Paesi ----------
+echo "== Regole per paese"
+# La rete WAN w1 ha un indirizzo "italiano", uno "russo" e uno "francese"; il file scaricato è finto
+prepare geo; C=$W/geo; mkdir -p "$C/bin" "$C/var/lib/firewallo" "$C/run"; set_conf geo WANIF w0; set_conf geo LANIF l0; set_conf geo DMZIF d0; set_conf geo VPNIF ""
+printf '#!/bin/bash\nexit 0\n' > "$C/bin/systemd-run"
+printf '#!/bin/bash\necho "$*" >> %s/chiamate\n[ "$1" != is-enabled ] || [ -e %s/acceso ]\n' "$C" "$C" > "$C/bin/systemctl"
+cat > "$C/bin/curl" <<A
+#!/bin/bash
+[ ! -e $C/rete_giu ] || { echo "curl: network down"; exit 6; }
+while [ \$# -gt 0 ]; do [ "\$1" != -o ] || o=\$2; u=\$1; shift; done; echo "\$u" >> $C/scaricati; gzip -c $C/elenco.csv > "\$o"
+A
+chmod +x "$C"/bin/*; : > "$C/chiamate"
+printf '%s\n' '10.9.1.0,10.9.1.99,IT' '10.9.1.100,10.9.1.100,RU' '10.9.1.101,10.9.1.120,FR' '20.0.0.0,20.0.0.255,US' '0.0.0.0,0.0.0.255,ZZ' 'fd00:9:1::,fd00:9:1::ff,IT' 'fd00:9:1::100,fd00:9:1::1ff,RU' '1.2.3.4;id,1.2.3.5,CN' > "$C/elenco.csv"
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH" GEO_MIN=6
+Z=etc/firewallo/filter/wan2fw
+ctl() { usr/sbin/firewallo-ctl "$@"; }
+no() { ctl "$@" >> no.out 2>&1; echo "$?" >> no.rc; }
+start() { bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; }
+unshare -n sleep 60 & P=$!; sleep .3; ip link set lo up
+ip link add w0 type veth peer name w1 netns $P; ip addr add 10.9.1.200/24 dev w0; ip addr add fd00:9:1::fff/64 dev w0 nodad; ip link set w0 up
+nsenter -t $P -n sh -c 'ip link set w1 up; for i in 1 100 101; do ip addr add 10.9.1.$i/24 dev w1; done; for i in 1 100; do ip addr add fd00:9:1::$i/64 dev w1 nodad; done'
+cat > porte.py <<'P'
+import socket, time
+aperti = []
+for f, h in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+    for p in (22, 80, 443):
+        s = socket.socket(f); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if f == socket.AF_INET6: s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        s.bind((h, p)); s.listen(50); aperti.append(s)
+time.sleep(60)
+P
+cat > chiama.py <<'P'
+import socket, concurrent.futures as c
+S = {"IT": "10.9.1.1", "RU": "10.9.1.100", "FR": "10.9.1.101", "IT6": "fd00:9:1::1", "RU6": "fd00:9:1::100"}
+def f(k):
+    n, p = k; six = ":" in S[n]; s = socket.socket(socket.AF_INET6 if six else socket.AF_INET); s.settimeout(.7)
+    try: s.bind((S[n], 0)); s.connect(("fd00:9:1::fff" if six else "10.9.1.200", p)); return "1"
+    except OSError: return "0"
+K = [(n, p) for p in (22, 80, 443) for n in S]
+with c.ThreadPoolExecutor(20) as e: r = list(e.map(f, K))
+print(" ".join("%d:%s" % (p, "".join(r[i*5:i*5+5])) for i, p in enumerate((22, 80, 443))))
+P
+python3 -I porte.py & sleep .5
+chi() { nsenter -t $P -n python3 -I chiama.py > "$1"; } # porta:IT RU FR IT6 RU6
+sed -i 's/^TCPPORT=.*/TCPPORT="80"/' $Z; cp $Z zona0
+start; nft list ruleset > spento; grep -c geo chiamate > chiamate_spento; chi prima
+no geo pippo; no geo block wan2fw; no geo block wan2boh from RU; no geo block wan2fw from RUS; no geo accept wan2fw from IT; no geo block wan2fw from 'IT;id'; no geo block wan2fw source 10.0.0.1; no geo block wan2fw from RU source 10.0.0.1 dest fd00::1
+touch rete_giu; no geo block wan2fw from RU; rm rete_giu; cmp $Z zona0 && echo intatto > intatto
+ctl --json geo accept wan2fw from it tcp dport 22 comment "ssh Italia" > accept.json
+no geo block wan2fw from CN; no geo block wan2fw from XX
+ctl --json geo block wan2fw from RU log > block.json; ctl geo accept wan2fw from '!RU,IT' dport 443 > /dev/null; ctl --json geo block wan2fw from FR source 10.9.1.101 dest 10.9.1.200 tcp dport 80 > block2.json
+cat $Z > scritto; ctl --json list wan2fw > lista.json; ctl geo > elenco.out; ctl --json geo > geo.json
+ctl --json apply > apply.json; chi dopo; nft list ruleset > acceso; cat chiamate > chiamate_acceso; wc -l < scaricati > quante
+ctl confirm > /dev/null; ctl save > /dev/null 2>&1; ctl --json status > status.json; cp var/lib/firewallo/rules.nft salvate; ctl ruleset > ruleset.out
+nft flush ruleset; bash usr/libexec/firewallo/firewallo-boot; chi avvio
+# rollback: i set tornano pieni
+ctl geo block wan2fw from IT > /dev/null; ctl apply > /dev/null; chi tutti_bloccati; ctl rollback > /dev/null; chi tornate
+# elenchi nuovi: l'indirizzo francese diventa russo, subito e senza apply; poi elenchi rovinati
+echo 2000-01 > var/lib/firewallo/geo/month; sed -i 's/,FR$/,RU/' elenco.csv; cp elenco.csv buono; touch rete_giu; no geo update; rm rete_giu; echo 'x' > elenco.csv; no geo update; cp buono elenco.csv; chi vecchi
+ctl geo auto; chi nuovi; cat var/lib/firewallo/geo/month > mese; date +%Y-%m >> mese; ls var/lib/firewallo/geo > resti; wc -l < scaricati > quante1; ctl geo auto; wc -l < scaricati > quante2
+# elenco sparito: "tutti tranne" non deve diventare tutti
+cp zona0 $Z; ctl geo block wan2fw from '!IT' dport 80 > /dev/null; ctl add wan2fw tcp 443 from geo:IT > /dev/null; ctl edit wan2fw 2 tcp 443 from 'geo:!IT' to 10.9.1.200 > edit.out; start; chi tranne; cat $Z > scritto2
+rm var/lib/firewallo/geo/[46]/IT; ctl --json status > manca.json; start; cp start.out senza_elenco; chi senza
+cp zona0 $Z; start; nft list ruleset > rispento
+kill $(jobs -p) 2> /dev/null
+A
+( cd "$C" && timeout 90 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
+json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not ($2))" "$C/$1"; }
+e() { check "$1" grep -qx "$3" "$C/$2"; }
+check "senza paesi: nessuna regola e nessun servizio in più" bash -c "! grep -q geo '$C/spento' && grep -qx 0 '$C/chiamate_spento'"
+e "prima: aperta solo la porta 80, a tutti" prima '22:00000 80:11111 443:00000'
+check "comandi sbagliati o rete giù: rifiutati, file intatto" bash -c "[ \"\$(head -9 '$C/no.rc' | tr -d '\n')\" = 222222221 ] && [ -s '$C/intatto' ]"
+check "paese senza indirizzi (o riga strana nel file scaricato): rifiutato" bash -c "[ \"\$(sed -n 10,11p '$C/no.rc' | tr -d '\n')\" = 11 ]"
+check "nel file: una riga sola per IPv4 e IPv6" bash -c "grep -q 'wan2fw geo saddr IT tcp dport 22 counter accept' '$C/scritto' && [ \$(grep -c 'geo saddr' '$C/scritto') = 4 ]"
+check "block: va davanti alle altre regole, accept in fondo" json lista.json '[("drop" in r["text"], r["text"].split()[2]) for r in d["zones"][0]["rules"]]==[(True,"RU"),(True,"FR"),(False,"IT"),(False,"!=")]'
+check "block: dice il numero giusto" bash -c "grep -q '\"n\":1,' '$C/block.json' && grep -q '\"n\":2,' '$C/block2.json'"
+check "elenco: regole, mese e fonte" json geo.json 'len(d["rules"])==4 and d["rules"][0]["zone"]=="wan2fw" and d["loaded"]==[] and "DB-IP" in d["source"]'
+check "apply senza regole saltate" json apply.json 'd["ok"] and d["skipped"]==[]'
+e "traffico: ogni paese dove deve, IPv4 e IPv6" dopo '22:10010 80:10010 443:00100'
+check "scaricato una volta sola, timer acceso" bash -c "grep -qx 1 '$C/quante' && grep -q 'enable --now --no-block firewallo-geo.timer' '$C/chiamate_acceso'"
+check "save: nelle regole salvate niente elenchi, status non vede differenze" bash -c "grep -q 'set geo4_RU' '$C/salvate' && ! grep -q '10.9.1.100' '$C/salvate' && grep -q '\"saved\":true' '$C/status.json' && ! grep -q '10.9.1.0' '$C/ruleset.out'"
+check "avvio della macchina: stesso traffico" cmp "$C/dopo" "$C/avvio"
+e "block IT: chiusa anche l'Italia" tutti_bloccati '22:00000 80:00000 443:00100'
+check "rollback: i paesi tornano come prima" cmp "$C/dopo" "$C/tornate"
+check "aggiornamento fallito o elenco rovinato: errore, restano quelli di prima" bash -c "[ \"\$(tail -2 '$C/no.rc' | tr -d '\n')\" = 11 ] && cmp '$C/dopo' '$C/vecchi'"
+e "elenchi nuovi: valgono subito, senza apply" nuovi '22:10010 80:10010 443:00000'
+check "auto: scarica una volta al mese, niente resti" bash -c "[ \$(sort -u '$C/mese' | wc -l) = 1 ] && [ \$(cat '$C/quante1') = \$(cat '$C/quante2') ] && [ \"\$(tr '\n' ' ' < '$C/resti')\" = '4 6 month ' ]"
+e "tutti tranne IT, e add/edit con geo:" tranne '22:00000 80:10010 443:01100'
+check "edit: con un indirizzo la regola è solo IPv4" grep -q 'geo saddr != IT ip daddr 10.9.1.200 tcp dport 443' "$C/scritto2"
+check "elenco sparito: regola saltata e detta, non diventa per tutti" bash -c "[ \$(grep -c 'no addresses for country IT' '$C/senza_elenco') = 2 ] && grep -qx '22:00000 80:11111 443:00000' '$C/senza' && grep -q 'geo update' '$C/manca.json'"
+check "tolte le regole: niente resta" bash -c "! grep -q geo '$C/rispento'"
+
 # ---------- IPS ----------
 echo "== IPS (Suricata)"
 # Traffico vero in reti isolate: WAN v1, DMZ d1, LAN l1. Suricata è quello vero, le firme sono sei di prova

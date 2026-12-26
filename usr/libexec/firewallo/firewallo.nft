@@ -130,6 +130,16 @@ else
 	while [[ "$regola" =~ ^(.*(rule|chain|set|map|element)[[:space:]]+)ip6?([[:space:]]+filter[[:space:]].*)$ ]] ; do
 		regola="${BASH_REMATCH[1]}inet${BASH_REMATCH[3]}"
 	done
+	#Un paese: una regola per IPv4 e una per IPv6, e i set con gli indirizzi (li riempie carica_regole)
+	if [[ "$regola" =~ $GEO_RE ]] && [[ "$regola" == *"rule inet filter "* ]] ; then
+		local nome
+		if ! geo_expand "$regola" ; then echo "WRONG RULE SKIPPED: $regola"$'\n'"    Error: $GEO_ERR" >&2 ; return ; fi
+		for nome in $GEO_SETS ; do
+			grep -qF "add set inet filter $nome " $FILEREGOLE || printf '#REGOLA\n%s\n' "$(geo_set $nome)" >> $FILEREGOLE
+		done
+		printf '#REGOLA\n%s\n' "${GEO_RULES[@]}" >> $FILEREGOLE
+		return
+	fi
 	#La riga #REGOLA separa un comando dall'altro: serve a carica_regole per togliere solo quello sbagliato
 	printf '#REGOLA\n%s\n' "$regola" >> $FILEREGOLE
 fi
@@ -161,6 +171,8 @@ prime_regole () {
 awk -v n="$1" '/^#REGOLA$/ {c++} c <= n' $FILEREGOLE
 }
 
+nft_vero () { command /usr/sbin/nft "$@" ; }
+
 #Controlla le regole prima di toccare il firewall, poi le carica tutte insieme.
 #Una regola sbagliata non ferma l'avvio: si toglie, si avvisa e si caricano tutte le altre.
 carica_regole () {
@@ -189,7 +201,7 @@ while ! command /usr/sbin/nft -c -f $FILEREGOLE 2> /dev/null ; do
 	BUONE=$((ERRATA - 1))
 done
 togli_catene_vuote
-command /usr/sbin/nft -f $FILEREGOLE
+geo_nft nft_vero $FILEREGOLE
 }
 
 #Scarta chi arriva da una zona fingendo un indirizzo di una zona più fidata: dalla WAN un indirizzo che sta
@@ -582,6 +594,7 @@ if [ "$?" != "0" ] ; then
 	rm -f $FILEREGOLE
 	return 1
 fi
+geo_service $(grep -q '^add set inet filter geo[46]_' $FILEREGOLE && echo yes || echo no)
 rm -f $FILEREGOLE
 #Rotte statiche: dopo le regole, se queste non si caricano non cambia niente
 route_load

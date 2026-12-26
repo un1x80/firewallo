@@ -1,0 +1,121 @@
+#!/bin/bash
+#Paesi nelle regole. La caricano firewallo.lib e firewallo-boot
+#Nei file si scrive "geo saddr IT,FR tcp dport 22 counter accept" (anche daddr, e != per tutti tranne quelli): al caricamento
+#diventa una regola per IPv4 e una per IPv6, con gli indirizzi nei set geo4_FR_IT e geo6_FR_IT. Gli elenchi stanno in $GEO_DIR,
+#un file per paese: i set si riempiono da lì, nelle regole salvate restano vuoti (sono grandi, e si aggiornano da soli).
+GEO_DIR="/var/lib/firewallo/geo"
+GEO_TIMER="firewallo-geo.timer"
+GEO_URL=${GEO_URL:-https://download.db-ip.com/free/dbip-country-lite-%s.csv.gz} #%s: anno-mese
+GEO_RE='(^|[[:space:]])geo[[:space:]]+(saddr|daddr)[[:space:]]+(!=[[:space:]]*)?([A-Za-z]{2}(,[A-Za-z]{2})*)([[:space:]]|$)'
+
+geo_known () { [[ "$1" =~ ^[A-Z]{2}$ ]] && { [ -s "$GEO_DIR/4/$1" ] || [ -s "$GEO_DIR/6/$1" ] ; } ; }
+
+#Testo di una regola -> GEO_RULES (una o due regole) e GEO_SETS, i set che usano. Con GEO_ERR la regola non si carica:
+#con un elenco vuoto "tutti tranne IT" vorrebbe dire tutti
+geo_expand () {
+local text=$1 fams="4 6" f out c cc="" name m
+GEO_RULES=() ; GEO_SETS="" ; GEO_ERR=""
+[[ ! "$text" =~ (^|[[:space:]])ip[[:space:]]+(saddr|daddr) ]] || fams=4
+[[ ! "$text" =~ (^|[[:space:]])ip6[[:space:]] ]] || { [ "$fams" = 4 ] && GEO_ERR="IPv4 and IPv6 in the same rule" ; fams=6 ; }
+for f in $fams ; do
+	out=$text
+	while [[ "$out" =~ $GEO_RE ]] ; do
+		m=("${BASH_REMATCH[@]}")
+		cc=$(tr ',a-z' '\nA-Z' <<< "${m[4]}" | sort -u)
+		for c in $cc ; do geo_known "$c" || GEO_ERR="no addresses for country $c (firewallo-ctl geo update)" ; done
+		name="geo${f}_$(paste -sd_ <<< "$cc")"
+		[[ " $GEO_SETS " == *" $name "* ]] || GEO_SETS="$GEO_SETS${GEO_SETS:+ }$name"
+		out=${out/"${m[0]}"/"${m[1]}$([ $f = 4 ] && echo ip || echo ip6) ${m[2]} ${m[3]:+!= }@$name${m[6]}"}
+	done
+	GEO_RULES+=("$out")
+done
+[ "$GEO_ERR" = "" ]
+}
+geo_set () { # nome -> comando che lo crea
+echo "add set inet filter $1 { type ipv${1:3:1}_addr; flags interval; auto-merge; }"
+}
+#Comandi che riempiono i set geo trovati nello standard input. Con "vuota" prima li svuotano
+geo_elements () {
+local name c f
+grep -oE 'set (inet filter )?geo[46](_[A-Z]{2})+ ' | grep -oE 'geo[46][A-Z_]+' | sort -u | while read -r name ; do
+	f=${name:3:1}
+	[ "$1" != vuota ] || echo "flush set inet filter $name"
+	for c in $(tr '_' ' ' <<< "${name:5}") ; do
+		[ ! -s "$GEO_DIR/$f/$c" ] || { printf 'add element inet filter %s { ' "$name" ; paste -sd, "$GEO_DIR/$f/$c" ; echo ' }' ; }
+	done
+done
+}
+#nft -f di un file di regole, con i set riempiti nella stessa operazione. Se gli elenchi non vanno le regole si caricano lo stesso
+geo_nft () { # nft file
+grep -qE 'set (inet filter )?geo[46]_' "$2" || { "$1" -f "$2" ; return ; }
+{ cat "$2" ; echo ; geo_elements < "$2" ; } | "$1" -f - && return 0
+echo "geo: lists of addresses not loaded" >&2
+"$1" -f "$2"
+}
+
+#Set geo delle regole attive
+geo_loaded () { $NFT -t list sets inet 2>/dev/null | grep -oE 'set geo[46](_[A-Z]{2})+ ' ; }
+geo_date () { cat "$GEO_DIR/month" 2>/dev/null ; }
+
+#Il timer serve solo se una regola usa un paese
+geo_service () { # yes|no
+if [ "$1" = yes ] ; then systemctl is-enabled --quiet $GEO_TIMER || systemctl enable --now --no-block $GEO_TIMER
+elif [ -d "$GEO_DIR" ] ; then ! systemctl is-enabled --quiet $GEO_TIMER || systemctl disable --now $GEO_TIMER ; fi > /dev/null 2>&1
+return 0
+}
+
+#Scarica gli elenchi del mese (il primo del mese possono mancare: valgono quelli di prima) e aggiorna i set attivi.
+#Se qualcosa non va restano quelli che ci sono. Stampa l'errore
+geo_download () {
+local tmp month url err="" n
+mkdir -p "$GEO_DIR" && tmp=$(mktemp -d "$GEO_DIR/new.XXXXXX") || { echo "cannot write in $GEO_DIR" ; return 1 ; }
+for month in "$(date +%Y-%m)" "$(date -d "$(date +%Y-%m-15) -1 month" +%Y-%m)" ; do
+	[ "$month" != "$(geo_date)" ] || { rm -rf "$tmp" ; return 0 ; }
+	url=${GEO_URL/\%s/$month}
+	if command -v curl > /dev/null ; then err=$(curl -fsSL -m 120 --retry 2 -o "$tmp/gz" "$url" 2>&1) && err=""
+	elif command -v wget > /dev/null ; then err=$(wget -q -T 60 -t 2 -O "$tmp/gz" "$url" 2>&1) && err="" || err="wget: $url not downloaded"
+	else err="curl or wget is missing" ; fi
+	[ "$err" != "" ] || break
+done
+#Solo righe fatte come ci si aspetta: finiscono in un comando di nft
+if [ "$err" = "" ] ; then
+	mkdir "$tmp/4" "$tmp/6"
+	n=$(gzip -dc "$tmp/gz" 2>/dev/null | tr -d '"\r' | awk -F, -v d="$tmp" '
+		$3 !~ /^[A-Z][A-Z]$/ || $3 == "ZZ" { next }
+		$1 ~ /^[0-9.]+$/ && $2 ~ /^[0-9.]+$/ { print $1 "-" $2 > (d "/4/" $3) ; n++ ; next }
+		$1 ~ /^[0-9a-f:.]+$/ && $2 ~ /^[0-9a-f:.]+$/ { print $1 "-" $2 > (d "/6/" $3) ; n++ }
+		END { print n+0 }')
+	[ "${n:-0}" -ge "${GEO_MIN:-200000}" ] || err="the downloaded list is not complete"
+fi
+if [ "$err" = "" ] ; then
+	rm -rf "$GEO_DIR/old" ; mkdir "$GEO_DIR/old"
+	mv "$GEO_DIR"/[46] "$GEO_DIR/old/" 2>/dev/null
+	mv "$tmp"/[46] "$GEO_DIR/" ; chmod -R go-w "$GEO_DIR"
+	if ! err=$(geo_refresh) ; then
+		rm -rf "$GEO_DIR"/[46] ; mv "$GEO_DIR"/old/[46] "$GEO_DIR/" 2>/dev/null
+		err="nft refuses the new lists: $err"
+	else
+		echo "$month" > "$GEO_DIR/month" ; err=""
+	fi
+	rm -rf "$GEO_DIR/old"
+fi
+rm -rf "$tmp"
+[ "$err" = "" ] || { echo "$(head -1 <<< "$err")" ; return 1 ; }
+}
+#Riempie di nuovo i set attivi, in un colpo solo
+geo_refresh () {
+local sets
+sets=$(geo_loaded) && [ "$sets" != "" ] || return 0
+geo_elements vuota <<< "$sets" | $NFT -f - 2>&1 | grep -o 'Error: .*' | head -1
+[ "${PIPESTATUS[1]}" = 0 ]
+}
+
+#Avvisi per il menù e per status
+geo_status () {
+local sets name empty="" out
+sets=$(geo_loaded) || return 0
+for name in $(grep -oE 'geo[46][A-Z_]+' <<< "$sets" | cut -c 6- | tr '_' '\n' | sort -u) ; do geo_known "$name" || empty="$empty $name" ; done
+[ "$empty" = "" ] || color_text "red" "${GEO_EMPTY:-Paesi senza elenco di indirizzi, le loro regole non funzionano (firewallo-ctl geo update):}$empty"
+out=$(geo_date)
+[ "$out" = "" ] || [ "$(( ( $(date +%s) - $(date -d "$out-01" +%s) ) / 86400 ))" -lt 75 ] || color_text "yellow" "${GEO_OLD:-Elenchi dei paesi vecchi (firewallo-ctl geo update):} $out"
+}

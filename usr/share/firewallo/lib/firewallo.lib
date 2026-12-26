@@ -155,10 +155,12 @@ fi
 DOS_TYPES="SYN UDP TCP ICMP IP"
 #Le regole attive, senza gli indirizzi che i limiti dos_* stanno contando: cambiano di continuo e non sono configurazione
 rules_list () {
-local out
-out=$($NFT list ruleset) || return 1
+local out terse=""
+#Gli elenchi dei paesi sono grandi: se non ci sono altri set si chiede a nft di non scrivere gli elementi
+[ "$(geo_loaded)" = "" ] || $NFT -t list ruleset | grep -E '^[[:space:]](set|map) ' | grep -qvE '^[[:space:]]set (geo[46]|dos)_' || terse=-t
+out=$($NFT $terse list ruleset) || return 1
 awk '
-/^\tset dos_/ { dos = 1 }
+/^\tset (dos_|geo[46]_)/ { dos = 1 }
 /^\t}/ { dos = 0 }
 dos && /^\t\telements = \{/ { salta = 1 }
 !salta
@@ -479,3 +481,4 @@ else return 1 ; fi
 
 source "$(dirname "${BASH_SOURCE[0]}")/ips.lib"
 source "$(dirname "${BASH_SOURCE[0]}")/route.lib"
+source "$(dirname "${BASH_SOURCE[0]}")/geo.lib"

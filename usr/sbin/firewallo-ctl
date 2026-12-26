@@ -69,6 +69,14 @@ usage: firewallo-ctl [--json] <command>
   route add <network|default> [via <gateway>] [dev <interface>] [metric <n>] [comment <text>]
                   e.g. route add 10.20.0.0/16 via 192.168.1.254
   route del <n>   both need apply, which also covers the routes: without a confirm they go back
+  geo             rules by country, and how old the lists of addresses are
+  geo <block|accept> <zone> [from <country>] [to <country>] [source <address>] [dest <address>]
+      [tcp|udp] [dport <port>] [sport <port>] [comment <text>] [log]
+                  write a rule by country, e.g. geo accept wan2fw from IT udp dport 51820 or
+                  geo block wan2fw from RU,CN; !IT is everybody but Italy. A block goes before the
+                  other rules. Without tcp or udp it is for both. In add: from geo:IT, to geo:IT
+  geo countries, geo update
+                  known countries; download the lists now (by itself once a month)
   dos             limits against floods from the WAN, and what they dropped since the last apply
   dos set <syn|udp|tcp|icmp|ip>-<src|dst>=<packets per second>[/<burst>] ...
                   limit for each source (src) or destination (dst) address, e.g. dos set syn-src=50/100
@@ -125,13 +133,13 @@ if [ "$JSON" != yes ] ; then
 	color_text "blue" "firewallo $VERS"
 	if fw_running ; then color_text "green" "${CTL_RUNNING:-Firewall attivo.}" ; else color_text "red" "${CTL_STOPPED:-Firewall fermo: tutto aperto.}" ; fi
 	[ "$pending" = null ] || color_text "yellow" "${CTL_PENDING:-Regole in prova, senza conferma (firewallo-ctl confirm) tornano quelle di prima. Secondi rimasti:} $pending"
-	save_status ; check_conf ; dpi_status ; ips_status ; route_status
+	save_status ; check_conf ; dpi_status ; ips_status ; route_status ; geo_status
 	return 0
 fi
 color_text () { printf '%s\t%s\n' "$1" "$2" ; }
 out=$(save_status) && saved=false	#save_status torna 0 se c'è qualcosa da salvare
 fw_running || saved=null
-out=$(printf '%s\n' "$out" ; check_conf ; dpi_status ; ips_status ; route_status)
+out=$(printf '%s\n' "$out" ; check_conf ; dpi_status ; ips_status ; route_status ; geo_status)
 printf '{"ok":true,"version":%s,"running":%s,"saved":%s,"ipv6":%s,"pending":%s,"messages":[' "$(json_str "$VERS")" \
 	"$(json_bool fw_running)" "$saved" "$(json_bool [ "$IPV6" != no ])" "$pending"
 while IFS=$'\t' read -r color text ; do
@@ -268,6 +276,14 @@ rule_safe () {
 [[ "$1" != *[\$\`\\\;\#]* ]] && [[ "$1" != *[$'\001'-$'\037']* ]] || fail 2 "a rule cannot contain \$ \` \\ ; # : edit the file for that"
 }
 
+# Indirizzo, geo:IT,FR oppure geo:!IT -> ADDR come va nella regola, FAM vuota per un paese (vale per IPv4 e IPv6)
+from_to () { # saddr|daddr valore
+FAM=""
+case "$2" in
+	geo:*) geo_words "${2#geo:}" ; ADDR=" geo $1 $GEO_WORDS" ;;
+	*) addr_ok "$2" || fail 2 "wrong address '$2'" ; ADDR=" $FAM $1 $2" ;;
+esac
+}
 do_add () {
 local zone=$1 proto=$2 port sport="" src="" dst="" comment="" log="" action=accept rule err f1="" f2="" FILE PORT FAM
 [ $# -ge 3 ] || fail 2 "usage: firewallo-ctl add <zone> <tcp|udp> <port> [from <address>] [to <address>] ..."
@@ -282,8 +298,8 @@ shift 3
 while [ $# -gt 0 ] ; do
 	case "$1" in
 		from|to|sport|comment) [ $# -ge 2 ] || fail 2 "missing value after '$1'" ;;&
-		from) addr_ok "$2" || fail 2 "wrong address '$2'" ; src=" $FAM saddr $2" ; f1=$FAM ; shift ;;
-		to) addr_ok "$2" || fail 2 "wrong address '$2'" ; dst=" $FAM daddr $2" ; f2=$FAM ; shift ;;
+		from) from_to saddr "$2" ; src=$ADDR ; f1=$FAM ; shift ;;
+		to) from_to daddr "$2" ; dst=$ADDR ; f2=$FAM ; shift ;;
 		sport) port_ok "$2" || fail 2 "wrong port '$2'" ; sport=" $proto sport $PORT" ; shift ;;
 		#Il commento finisce in un file eseguito da root: niente virgolette, $ e simili
 		comment) comment_ok "$2" ; comment=$2 ; shift ;;
@@ -301,7 +317,25 @@ write_rule "$zone" "$rule"
 }
 # In fondo al file, oppure al posto della regola EDIT_N, che per nft conta: vince la prima che corrisponde
 put_rule () { # zona(o nat) tabella catena regola, da FILE
-local zone=$1 chain=$3 verb=add text="${4//\"/\\\"}" FIND=$EDIT_N FOUND_START="" FOUND_END FOUND_KIND FOUND_CHAIN FOUND_TEXT line=0 n=0 tcp udp rules sep
+local zone=$1 chain=$3 verb=add before="" text="${4//\"/\\\"}" FIND=$EDIT_N FOUND_START="" FOUND_END FOUND_KIND FOUND_CHAIN FOUND_TEXT line=0 n=0 tcp udp rules sep
+if [ "$EDIT_N" = "" ] && [ "$PUT_FIRST" = yes ] ; then
+	#Davanti alla prima istruzione che non è già un blocco di paesi: dopo una regola che accetta non servirebbe
+	FIND=0
+	while : ; do
+		FIND=$((FIND+1)) ; FOUND_START="" ; line=0 ; n=0 ; rules="" ; scan_file "$FILE"
+		LAST_N=$FIND
+		[ "$FOUND_START" != "" ] || break
+		[[ "$FOUND_KIND:$FOUND_TEXT " =~ ^rule:geo\ .*\ (drop|reject)\  ]] || { before=$FOUND_START ; break ; }
+	done
+	#Il commento del vecchio Add Rule resta attaccato alla sua regola
+	[ "${before:-1}" = 1 ] || ! sed -n "$((before-1))p" "$FILE" | grep -q '^#COMMENT:' || before=$((before-1))
+	chain=$3
+fi
+if [ "$before" != "" ] ; then
+	{ head -n $((before-1)) "$FILE" ; echo "\$NFT \"$verb rule $2 $chain $text\"" ; tail -n +$before "$FILE" ; } | replace_file "$zone" ||
+		fail 1 "cannot change $FILE"
+	return
+fi
 if [ "$EDIT_N" = "" ] ; then
 	{ cat "$FILE" ; [ "$(tail -c 1 "$FILE" | wc -l)" = 1 ] || echo ; echo "\$NFT \"$verb rule $2 $chain $text\"" ; } | replace_file "$zone" ||
 		fail 1 "cannot change $FILE"
@@ -363,12 +397,18 @@ write_rule () { # zona regola
 local zone=$1 rule=$2 err
 rule_safe "$rule"
 #La prova si fa in una tabella a parte: funziona anche a firewall fermo e non carica niente
-err=$(printf 'add table inet firewallo_check\nadd chain inet firewallo_check c\nadd rule inet firewallo_check c %s\n' "$rule" | $NFT -c -f - 2>&1) ||
+if [[ "$rule" =~ $GEO_RE ]] ; then geo_need ; geo_expand "$rule" || fail 1 "$GEO_ERR" ; else GEO_RULES=("$rule") ; GEO_SETS="" ; fi
+err=$( {
+	printf 'add table inet firewallo_check\nadd chain inet firewallo_check c\n'
+	for err in $GEO_SETS ; do geo_set "$err" | sed 's/inet filter/inet firewallo_check/' ; done
+	printf 'add rule inet firewallo_check c %s\n' "${GEO_RULES[@]}"
+} | $NFT -c -f - 2>&1) ||
 	fail 1 "nft refuses the rule: $(grep -o 'Error: .*' <<< "$err" | head -1)"
 lock
 put_rule "$zone" "inet filter" "$zone" "$rule"
+[ "$PUT_FIRST" = yes ] && PUT_N=$LAST_N || PUT_N=""
 LAST_N=0 ; list_zone "$zone" > /dev/null
-rule_put_done "$zone" "$LAST_N" "$rule"
+rule_put_done "$zone" "${PUT_N:-$LAST_N}" "$rule"
 }
 
 do_del () {
@@ -662,6 +702,90 @@ esac
 return 0
 }
 
+# ---------- geo ----------
+geo_words () { # IT,FR oppure !IT -> GEO_WORDS
+[[ "$1" =~ ^!?[A-Za-z]{2}(,[A-Za-z]{2}){0,19}$ ]] || fail 2 "wrong country '$1' (two letters, e.g. IT or IT,FR; !IT is everybody but Italy)"
+GEO_WORDS=${1^^} ; [[ "$GEO_WORDS" != !* ]] || GEO_WORDS="!= ${GEO_WORDS#!}"
+}
+# La prima volta gli elenchi si scaricano da soli
+geo_need () {
+local s
+[ "$(geo_date)" != "" ] && return 0
+s=$(geo_download 2>&1) || fail 1 "cannot download the lists of the countries: $(plain <<< "$s")"
+}
+do_geo () {
+local what=$1 zone=$2 src="" dst="" ip_src="" ip_dst="" proto="" dport="" sport="" comment="" log="" rule f1="" f2="" s c sep="" z n text FILE PORT FAM ADDR GEO_WORDS PUT_FIRST=no PUT_N
+case "$what" in
+	""|update|auto|countries) [ $# -le 1 ] || fail 2 "too many arguments for geo $what" ;;
+	block|accept) ;;
+	*) fail 2 "usage: firewallo-ctl geo [block|accept <zone> from <country> ... | countries | update]" ;;
+esac
+case "$what" in
+	"")
+		text=$(geo_loaded | grep -oE 'geo[46][A-Z_]+' | cut -c 6- | tr '_' '\n' | sort -u | paste -sd' ')
+		if [ "$JSON" = yes ] ; then printf '{"ok":true,"updated":%s,"source":"DB-IP.com (CC BY 4.0)","loaded":%s,"rules":[' "$(json_str "$(geo_date)")" "$(json_words "$text")"
+		else
+			color_text "blue" "${CTL_GEO_LISTS:-Elenchi dei paesi:} $(geo_date) - IP Geolocation by DB-IP.com"
+			echo "${CTL_GEO_LOADED:-Paesi nelle regole attive:} ${text:--}"
+		fi
+		for FILE in "$DIRCONF"/filter/*2* ; do
+			z=${FILE##*/} ; [[ "$z" =~ ^(lan|wan|dmz|vpns|fw)2(lan|wan|dmz|vpns|fw)$ ]] || continue
+			while IFS=$'\t' read -r n text ; do
+				[ "$n" != "" ] || continue
+				if [ "$JSON" = yes ] ; then printf '%s{"zone":"%s","n":%s,"text":%s}' "$sep" "$z" "$n" "$(json_str "$text")" ; sep=, ; else printf '%-9s %3d  %s\n' "$z" "$n" "$text" ; fi
+			done < <(JSON=no ; list_zone "$z" | sed -nE 's/^ +([0-9]+)  (.*)$/\1\t\2/p' | grep -E $'\t(.* )?geo (saddr|daddr) ')
+		done
+		[ "$JSON" != yes ] || echo ']}'
+		return 0 ;;
+	countries)
+		geo_need
+		text=$(ls "$GEO_DIR/4" "$GEO_DIR/6" | grep -E '^[A-Z]{2}$' | sort -u | paste -sd' ')
+		if [ "$JSON" = yes ] ; then printf '{"ok":true,"countries":%s}\n' "$(json_words "$text")" ; else fold -s -w 75 <<< "$text" ; fi
+		return 0 ;;
+	update|auto)
+		lock
+		s=$(geo_download 2>&1 9>&-) || fail 1 "lists not updated, the previous ones are still in use: $(plain <<< "$s")"
+		[ $what = auto ] || done_ok "${CTL_GEO_LISTS:-Elenchi dei paesi:} $(geo_date)"
+		return 0 ;;
+esac
+[ $# -ge 4 ] || fail 2 "usage: firewallo-ctl geo <block|accept> <zone> [from <country>] [to <country>] [source <address>] [dest <address>] [tcp|udp] [dport <port>] [sport <port>] [comment <text>] [log]"
+zone_file "$zone" ; shift 2
+while [ $# -gt 0 ] ; do
+	case "$1" in
+		from|to|source|dest|dport|sport|comment) [ $# -ge 2 ] || fail 2 "missing value after '$1'" ;;&
+		from) geo_words "$2" ; src=" geo saddr $GEO_WORDS" ; shift ;;
+		to) geo_words "$2" ; dst=" geo daddr $GEO_WORDS" ; shift ;;
+		source) addr_ok "$2" || fail 2 "wrong address '$2'" ; ip_src=" $FAM saddr $2" ; f1=$FAM ; shift ;;
+		dest) addr_ok "$2" || fail 2 "wrong address '$2'" ; ip_dst=" $FAM daddr $2" ; f2=$FAM ; shift ;;
+		dport) port_ok "$2" || fail 2 "wrong port '$2'" ; dport=$PORT ; shift ;;
+		sport) port_ok "$2" || fail 2 "wrong port '$2'" ; sport=$PORT ; shift ;;
+		comment) comment_ok "$2" ; comment=$2 ; shift ;;
+		tcp|udp) proto=$1 ;;
+		log) log=yes ;;
+		*) fail 2 "unknown word '$1'" ;;
+	esac
+	shift
+done
+[ "$src$dst" != "" ] || fail 2 "from <country> or to <country> is missing"
+[ "$f1" = "" ] || [ "$f2" = "" ] || [ "$f1" = "$f2" ] || fail 2 "source and dest must be both IPv4 or both IPv6"
+#Senza porta aprirebbe a un paese intero anche SSH
+[ $what = block ] || [ "$dport" != "" ] || fail 2 "accept needs dport <port> (dport any opens everything)"
+rule="$src$ip_src$dst$ip_dst"
+#Con dport any e senza protocollo passa tutto, non solo TCP e UDP
+if [ "$dport" = "1-65535" ] && [ "$proto$sport" = "" ] ; then dport=""
+elif [ "$dport$sport" != "" ] || [ "$proto" != "" ] ; then
+	c=th ; [ "$proto" = "" ] || c=$proto
+	[ "$proto" != "" ] || rule="$rule meta l4proto { tcp, udp }"
+	[ "$sport$dport" != "" ] || rule="$rule meta l4proto $proto"
+	rule="$rule${sport:+ $c sport $sport}${dport:+ $c dport $dport}"
+fi
+[ "$log" = "" ] || rule="$rule log prefix \"$zone : ${comment:+$comment }\""
+[ $what = accept ] || PUT_FIRST=yes
+rule="$rule counter $([ $what = block ] && echo drop || echo accept)${comment:+ comment \"$comment\"}"
+geo_need
+write_rule "$zone" "${rule# }"
+}
+
 # ---------- port ----------
 do_port () {
 local zone=$2 key p list="" found=no FILE PORT
@@ -817,7 +941,7 @@ do_reset () { open_firewall reset ; }
 show_text () { # dallo standard input
 if [ "$JSON" = yes ] ; then printf '{"ok":true,"text":%s}\n' "$(json_str "$(sed -E 's/\x1b\[[0-9;]*m//g')")" ; else cat ; fi
 }
-do_ruleset () { $NFT list ruleset | show_text ; }
+do_ruleset () { if [ "$(geo_loaded)" = "" ] ; then $NFT list ruleset ; else rules_list ; fi | show_text ; }
 do_last-start () { cat "$LOGF" 2>/dev/null | show_text ; }
 do_logs () {
 local since
@@ -1077,7 +1201,7 @@ done_ok "${CTL_CONFIRMED:-Regole confermate. Per averle anche al riavvio: firewa
 # Prima le rotte: tornano anche se le regole danno errore. Se nft non riprende le regole di prima si caricano quelle di avvio, per non restare con quelle in prova
 rollback_now () {
 route_rollback 9>&-
-$NFT -f "$APPLY_PREV" || /usr/libexec/firewallo/firewallo-boot > /dev/null 9>&- || return 1
+geo_nft "$NFT" "$APPLY_PREV" || /usr/libexec/firewallo/firewallo-boot > /dev/null 9>&- || return 1
 rm -f "$APPLY_PREV" "$DEADLINE" "$APPLY_VERSION".*
 }
 do_rollback () {
@@ -1106,7 +1230,7 @@ for a in "$@" ; do
 done
 CMD=${ARGS[0]}
 case "$CMD:${#ARGS[@]}" in
-	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|dos:*|ips:*|route:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
+	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|dos:*|ips:*|route:*|geo:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
 	:*) usage >&2 ; exit 2 ;;
 	status:*|list:*|apply:*|confirm:*|rollback:*|save:*|stop:*|reset:*|ruleset:*|last-start:*|logs:*|export:*) fail 2 "too many arguments for $CMD" ;;
 	*) fail 2 "unknown command '$CMD'" ;;

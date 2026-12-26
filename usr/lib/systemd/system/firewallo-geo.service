@@ -1,0 +1,9 @@
+[Unit]
+Description=Country addresses for the Firewallo rules
+Documentation=man:firewallo-ctl(8)
+After=network-online.target firewallo.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/firewallo-ctl geo auto

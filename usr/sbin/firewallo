@@ -119,6 +119,22 @@ select opt in "list" "add" "del" "edit" "script" "exit" ; do
 done
 }
 
+#Regole per paese: gli stessi comandi di firewallo-ctl
+geo () {
+local opt words
+PS3="geo: "
+select opt in "list" "block" "accept" "countries" "update" "exit" ; do
+	case "$opt" in
+		list) firewallo-ctl geo | less ;;
+		block|accept)
+			read -r -p "${GEO_ASK:-Zona e condizioni (es. wan2fw from IT tcp dport 22):} " words
+			set -f ; firewallo-ctl geo $opt $words ; set +f ;;
+		countries|update) firewallo-ctl geo $opt ;;
+		exit) break ;;
+	esac
+done
+}
+
 #Funzione di start di Firewallo
 start () {
 check_process_firewallo || exit 1 ;
@@ -150,7 +166,7 @@ less $LOGF
 
 #Funzione di list delle regole 
 rules () {
-{ echo "#################NFT RULESET##################" ; $NFT list ruleset ; } | less
+{ echo "#################NFT RULESET##################" ; rules_list ; } | less
 main
 }
 
@@ -534,7 +550,7 @@ dpi_status
 ips_status
 
 #Opzioni del menu
-MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions exit"
+MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions geo exit"
 select opt in $MENU ; do 
 	if [ "$opt" = "networking" ] ; then
 		networking ;  main
@@ -558,6 +574,8 @@ select opt in $MENU ; do
         reset ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #idem come sopra
 	elif [ "$opt" = "route" ] ; then
         route ; main
+	elif [ "$opt" = "geo" ] ; then
+        geo ; main
 	elif [ "$opt" = "status" ] ; then
         status ; main
 	elif [ "$opt" = "rulesview" ] ; then

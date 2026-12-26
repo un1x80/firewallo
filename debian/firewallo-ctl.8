@@ -133,6 +133,30 @@ The zones, and turning the IPS on or off, need
 .BR apply ;
 the rest is effective at once. While Suricata is stopped or starting the traffic passes unchecked. In encrypted
 connections it sees the name of the site, not the content.
+.SS Rules by country
+.TP
+.BR "geo block" " | " "geo accept" " \fIzone\fR [" from " \fIcountry\fR] [" to " \fIcountry\fR] [" source " \fIaddress\fR] [" dest " \fIaddress\fR] [" tcp " | " udp "] [" dport " \fIport\fR] [" sport " \fIport\fR] [" comment " \fItext\fR] [" log ]
+write a rule in the zone, e.g. geo accept wan2fw from IT udp dport 51820, or geo block wan2fw from RU,CN.
+Countries have two letters, up to 20 with commas; !IT is everybody but Italy. Without tcp or udp the rule is for both.
+A block goes before the other rules of the zone, an accept after them. accept needs a dport; dport any opens everything.
+The rule is valid for IPv4 and IPv6, unless it has an address.
+.TP
+.B geo
+rules by country, countries in the running rules and month of the lists
+.TP
+.B geo countries
+.TP
+.B geo update
+download the lists. It happens by itself with the first rule and then once a month, while a rule uses a country
+.PP
+The rules are changed with edit, move and del like the others; add accepts from geo:IT and to geo:IT, and the text
+geo saddr IT or geo daddr IT can be used in any filter rule. They need
+.BR apply ;
+new lists are effective at once.
+Connections already open are not cut, and the answers to pings have their own rules. The country of an address is an
+estimate, and anybody can use an address of another country: use it to reduce the noise, not as the only protection.
+If a list is missing the rule is skipped and reported.
+IP Geolocation by DB\-IP (https://db\-ip.com), Creative Commons Attribution 4.0.
 .SS Static routes
 .TP
 .B route
