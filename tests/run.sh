@@ -763,8 +763,10 @@ ctl --json apply > strane.json; r strane; ctl --json status > strane_status.json
 ctl route del 6 > /dev/null; grep -c 'questa non va' $F > tolta_sbagliata; cp "$OLDF" $F
 # il servizio: dopo un riavvio parte da quelle salvate, e le rimette se l'interfaccia cade
 ip route flush proto 71; ip -6 route flush proto 71; rm -rf run/firewallo; mkdir -p run
+# come con PPPoE: rotta di default senza gateway, da cui il kernel crede raggiungibile qualunque gateway
+ip route replace default dev w0 proto dhcp; ip route del default via 10.2.0.254 2>/dev/null
 bash usr/libexec/firewallo/firewallo-route > servizio.out 2>&1 & P=$!; sleep .7; nostre avvio
-ip link set l0 down; sleep .8; nostre giu; ip link set l0 up; ip addr add fd00:1::1/64 dev l0 nodad 2>/dev/null; sleep 1.6; nostre su; kill $P
+ip link set l0 down; sleep .8; nostre giu; ip link set l0 up; ip addr add fd00:1::1/64 dev l0 nodad 2>/dev/null; sleep 1.6; nostre su; kill $P; ip route replace default via 10.2.0.254 proto dhcp
 # tutte tolte: spariscono solo le nostre
 ip route add 10.77.0.0/16 via 10.1.0.9; start; nostre finite; r fine; ctl save > /dev/null 2>&1; [ -e var/lib/firewallo/routes ]; echo $? > salvate_via
 echo '10.50.0.0/16 via 10.1.0.2' > n; ctl --json write routes $(md5sum < $F | cut -d' ' -f1) $(base64 -w0 n) > write.json; no write routes $(md5sum < $F | cut -d' ' -f1) $(echo 'sbagliata' | base64 -w0)
@@ -789,7 +791,7 @@ check "rotta uguale a una del sistema: resta quella del sistema" bash -c "grep -
 check "status: elenca le rotte non attive" bash -c "grep -q '10.88.0.0/16' '$C/strane_status.json'"
 check "elenco: riga sbagliata con il motivo, e si può togliere" bash -c "grep -q '\"error\":' '$C/strane_elenco.json' && grep -qx 0 '$C/tolta_sbagliata'"
 check "avvio: il servizio mette le rotte salvate" cmp "$C/caricate" "$C/avvio"
-check "interfaccia giù e di nuovo su: le rotte tornano da sole" bash -c "! grep -q '10.20' '$C/giu' && cmp '$C/caricate' '$C/su'"
+check "interfaccia giù: le rotte non passano sulla linea internet, e poi tornano da sole" bash -c "[ ! -s '$C/giu' ] && cmp '$C/caricate' '$C/su'"
 check "tutte tolte: quelle del sistema restano" bash -c "[ ! -s '$C/finite' ] && grep -q '^default via 10.2.0.254' '$C/fine' && grep -q '^10.77.0.0' '$C/fine' && grep -qx 1 '$C/salvate_via'"
 check "write routes: scrive, e rifiuta una riga sbagliata" bash -c "grep -q '\"ok\":true' '$C/write.json' && [ \"\$(tail -1 '$C/no.rc')\" = 1 ]"
 check "regole non caricate: le rotte non cambiano" test ! -s "$C/rotto"

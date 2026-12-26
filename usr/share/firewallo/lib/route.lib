@@ -80,9 +80,21 @@ for f in 4 6 ; do
 		print f "|" $1 "|" m " " via "|" dev }'
 done
 }
+#Interfaccia della rete in cui sta un gateway. Non la si lascia scegliere al kernel: con una rotta di default senza gateway (PPPoE)
+#per lui ogni gateway si raggiunge da lì, e quando cade la LAN il traffico per una sede uscirebbe su internet
+route_dev () { # famiglia gateway
+ip -$1 route show match "$2" 2>/dev/null | awk '
+	$1 != "default" && !/ via / {
+		len = split($1, p, "/") > 1 ? p[2] : 128
+		for (i = 2 ; i < NF ; i++) if ($i == "dev" && len >= max) { max = len ; dev = $(i+1) }
+	}
+	END { print dev }'
+}
 route_active () { # famiglia rete gateway interfaccia metrica, dall'array have
-local h=${have["$1|$2|$5"]}
-[ "$h" != "" ] && [ "${h%|*}" = "$3" ] && { [ "$4" = "" ] || [ "${h#*|}" = "$4" ] ; }
+local h=${have["$1|$2|$5"]} dev=$4
+[ "$h" != "" ] && [ "${h%|*}" = "$3" ] || return 1
+[ "$dev" != "" ] || dev=$(route_dev "$1" "$3")
+[ "${h#*|}" = "$dev" ]
 }
 
 #Mette nel kernel le rotte di $ROUTE_RUN e toglie quelle di firewallo che non ci sono più
@@ -101,8 +113,13 @@ for key in "${!have[@]}" ; do
 done
 while IFS='|' read -r f dest via dev metric ; do
 	[ "${want["$f|$dest|$metric"]}" = "" ] || continue
-	#add e non replace: una rotta di altri uguale resta com'è
-	err=$(ip -$f route add "$dest" ${via:+via "$via"} ${dev:+dev "$dev"} metric "$metric" proto $ROUTE_PROTO 2>&1) && continue
+	key=${dev:-$(route_dev "$f" "$via")}
+	if [ "$key" = "" ] ; then
+		err="the gateway is not in a network of the firewall (if it is right, add dev <interface>)"
+	else
+		#add e non replace: una rotta di altri uguale resta com'è
+		err=$(ip -$f route add "$dest" ${via:+via "$via"} dev "$key" metric "$metric" proto $ROUTE_PROTO 2>&1) && continue
+	fi
 	case "$err" in *"File exists"*) err="there is already a route of the system for this network, give another metric" ;; esac
 	echo "ROUTE NOT ACTIVE: $(route_text "$dest" "$via" "$dev" "$metric"): $(head -1 <<< "${err#Error: }" | sed 's/^RTNETLINK answers: //')" >&2
 done < <(cat "$ROUTE_RUN" 2>/dev/null)
