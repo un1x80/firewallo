@@ -42,7 +42,7 @@ usage: firewallo-ctl [--json] <command>
                   move a rule: the first one that matches wins
   del <zone> <n>  delete rule number n of "list"
   nat             NAT rules
-  nat dnat <interface> <tcp|udp> <port> <address> [toport <port>] [from <address>] [comment <text>] [log]
+  nat dnat <interface> <tcp|udp> <port> <address> [toport <port>] [from <address>|geo:<country>] [comment <text>] [log] [first]
   nat <masquerade|snat <address>> <interface> <source> [<tcp|udp> <port>] [comment <text>] [log]
   nat edit <n> <dnat|masquerade|snat ...>
   nat move <n> <new n>
@@ -402,7 +402,7 @@ rule_safe "$rule"
 if [[ "$rule" =~ $GEO_RE ]] ; then geo_need ; geo_expand "$rule" || fail 1 "$GEO_ERR" ; else GEO_RULES=("$rule") ; GEO_SETS="" ; fi
 err=$( {
 	printf 'add table inet firewallo_check\nadd chain inet firewallo_check c\n'
-	for err in $GEO_SETS ; do geo_set "$err" | sed 's/inet filter/inet firewallo_check/' ; done
+	for err in $GEO_SETS ; do geo_set "$err" "inet firewallo_check" ; done
 	printf 'add rule inet firewallo_check c %s\n' "${GEO_RULES[@]}"
 } | $NFT -c -f - 2>&1) ||
 	fail 1 "nft refuses the rule: $(grep -o 'Error: .*' <<< "$err" | head -1)"
@@ -748,6 +748,10 @@ case "$what" in
 				if [ "$JSON" = yes ] ; then printf '%s{"zone":"%s","n":%s,"text":%s}' "$sep" "$z" "$n" "$(json_str "$text")" ; sep=, ; else printf '%-9s %3d  %s\n' "$z" "$n" "$text" ; fi
 			done < <(JSON=no ; list_zone "$z" | sed -nE 's/^ +([0-9]+)  (.*)$/\1\t\2/p' | grep -E $'\t(.* )?geo (saddr|daddr) ')
 		done
+		while IFS=$'\t' read -r n text ; do
+			[ "$n" != "" ] || continue
+			if [ "$JSON" = yes ] ; then printf '%s{"zone":"nat","n":%s,"text":%s}' "$sep" "$n" "$(json_str "$text")" ; sep=, ; else printf '%-9s %3d  %s\n' nat "$n" "$text" ; fi
+		done < <(JSON=no ; do_nat | sed -nE 's/^ +([0-9]+)  (.*)$/\1\t\2/p' | grep -E $'\t(.* )?geo (saddr|daddr) ')
 		[ "$JSON" != yes ] || echo ']}'
 		return 0 ;;
 	countries)
@@ -823,18 +827,25 @@ done_ok "$zone $key=\"${list# }\""
 
 # ---------- nat ----------
 nat_write () { # catena regola
-local type=dstnat hook=prerouting err zone="" n=0 line=0 tcp udp rules sep LAST_N=0
+local type=dstnat hook=prerouting err s PUT_N="" zone="" n=0 line=0 tcp udp rules sep LAST_N=0
 [ "$1" = PREROUTING ] || { type=srcnat ; hook=postrouting ; }
 rule_safe "$2"
-err=$(printf 'add table ip firewallo_check\nadd chain ip firewallo_check c { type nat hook %s priority %s; }\nadd rule ip firewallo_check c %s\n' $hook $type "$2" | $NFT -c -f - 2>&1) ||
+if [[ "$2" =~ $GEO_RE ]] ; then geo_need ; geo_expand "$2" 4 || fail 1 "$GEO_ERR" ; else GEO_RULES=("$2") ; GEO_SETS="" ; fi
+err=$( {
+	printf 'add table ip firewallo_check\nadd chain ip firewallo_check c { type nat hook %s priority %s; }\n' $hook $type
+	for s in $GEO_SETS ; do geo_set "$s" "ip firewallo_check" ; done
+	printf 'add rule ip firewallo_check c %s\n' "${GEO_RULES[0]}"
+} | $NFT -c -f - 2>&1) ||
 	fail 1 "nft refuses the rule: $(grep -o 'Error: .*' <<< "$err" | head -1)"
 lock
 put_rule nat "ip nat" "$1" "$2"
+[ "$PUT_FIRST" != yes ] || PUT_N=$LAST_N
+LAST_N=0
 scan_file "$FILE"
-rule_put_done nat "$LAST_N" "$2"
+rule_put_done nat "${PUT_N:-$LAST_N}" "$2"
 }
 do_nat () {
-local FILE="$DIRCONF/nat/firewallo.nat" what=$1 zone="" line=0 n=0 tcp udp rules="" sep="" oif src proto dport to toport from="" comment="" log="" FAM PORT rule
+local FILE="$DIRCONF/nat/firewallo.nat" what=$1 zone="" line=0 n=0 tcp udp rules="" sep="" oif src proto dport to toport from="" comment="" log="" FAM PORT ADDR GEO_WORDS PUT_FIRST=no rule
 [ -r "$FILE" ] || fail 1 "cannot read $FILE"
 if [ $# = 0 ] ; then
 	scan_file "$FILE"
@@ -868,7 +879,9 @@ esac
 while [ $# -gt 0 ] ; do
 	case "$1" in
 		from|toport|comment) [ $# -ge 2 ] || fail 2 "missing value after '$1'" ;;&
-		from) [ "$what" = dnat ] && addr_ok "$2" && [ $FAM = ip ] || fail 2 "wrong address '$2'" ; from="ip saddr $2 " ; shift ;;
+		from) [ "$what" = dnat ] || fail 2 "unknown word 'from'"
+			from_to saddr "$2" ; [ "$FAM" != ip6 ] || fail 2 "wrong address '$2'" ; from="${ADDR# } " ; shift ;;
+		first) [ "$EDIT_N" = "" ] || fail 2 "first is only for a new rule" ; PUT_FIRST=yes ;;
 		toport) [ "$what" = dnat ] && [ "$2" != any ] && port_ok "$2" || fail 2 "wrong port '$2'" ; toport=":$PORT" ; shift ;;
 		comment) comment_ok "$2" ; comment=$2 ; shift ;;
 		log) log=yes ;;

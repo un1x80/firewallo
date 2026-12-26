@@ -131,12 +131,13 @@ else
 		regola="${BASH_REMATCH[1]}inet${BASH_REMATCH[3]}"
 	done
 	#Un paese: una regola per IPv4 e una per IPv6, e i set con gli indirizzi (li riempie carica_regole)
-	if [[ "$regola" =~ $GEO_RE ]] && [[ "$regola" == *"rule inet filter "* ]] ; then
-		local nome
+	if [[ "$regola" =~ $GEO_RE ]] && [[ "$regola" =~ rule[[:space:]]+(inet[[:space:]]+filter|ip[[:space:]]+nat)[[:space:]] ]] ; then
+		local nome tabella="inet filter" solo=""
+		[[ "${BASH_REMATCH[1]}" != ip* ]] || { tabella="ip nat" ; solo=4 ; }
 		geo_on || { echo "GEOIP off, not loaded: $regola" ; return ; }
-		if ! geo_expand "$regola" ; then echo "WRONG RULE SKIPPED: $regola"$'\n'"    Error: $GEO_ERR" >&2 ; return ; fi
+		if ! geo_expand "$regola" $solo ; then echo "WRONG RULE SKIPPED: $regola"$'\n'"    Error: $GEO_ERR" >&2 ; return ; fi
 		for nome in $GEO_SETS ; do
-			grep -qF "add set inet filter $nome " $FILEREGOLE || printf '#REGOLA\n%s\n' "$(geo_set $nome)" >> $FILEREGOLE
+			grep -qF "add set $tabella $nome " $FILEREGOLE || printf '#REGOLA\n%s\n' "$(geo_set $nome "$tabella")" >> $FILEREGOLE
 		done
 		printf '#REGOLA\n%s\n' "${GEO_RULES[@]}" >> $FILEREGOLE
 		return
@@ -595,7 +596,7 @@ if [ "$?" != "0" ] ; then
 	rm -f $FILEREGOLE
 	return 1
 fi
-geo_service $(grep -q '^add set inet filter geo[46]_' $FILEREGOLE && echo yes || echo no)
+geo_service $(grep -qE '^add set [a-z]+ [a-z]+ geo[46]_' $FILEREGOLE && echo yes || echo no)
 rm -f $FILEREGOLE
 #Rotte statiche: dopo le regole, se queste non si caricano non cambia niente
 route_load

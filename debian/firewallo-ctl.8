@@ -137,7 +137,13 @@ connections it sees the name of the site, not the content.
 .TP
 .BR "geo on" " | " "geo off"
 they are off until geo on, which downloads the lists. With geo off the rules stay in the files but are not loaded: ports opened
-to a country close, blocked countries are no longer blocked. When they are on, the menu asks for the country when you add a rule or a port
+to a country close, blocked countries are no longer blocked. When they are on, the menu asks for the country when you add a rule, open a port or forward one
+.TP
+.BR "nat dnat" " ... " "from geo:IT"
+the port is forwarded only for that country (!IT: for all the others). The other packets are not changed.
+With
+.B first
+the rule goes before the others: the first one that matches is used
 .TP
 .BR "geo block" " | " "geo accept" " \fIzone\fR [" from " \fIcountry\fR] [" to " \fIcountry\fR] [" source " \fIaddress\fR] [" dest " \fIaddress\fR] [" tcp " | " udp "] [" dport " \fIport\fR] [" sport " \fIport\fR] [" comment " \fItext\fR] [" log ]
 write a rule in the zone, e.g. geo accept wan2fw from IT udp dport 51820, or geo block wan2fw from RU,CN.

@@ -816,7 +816,7 @@ Z=etc/firewallo/filter/wan2fw
 ctl() { usr/sbin/firewallo-ctl "$@"; }
 no() { ctl "$@" >> no.out 2>&1; echo "$?" >> no.rc; }
 start() { bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; }
-unshare -n sleep 60 & P=$!; sleep .3; ip link set lo up
+unshare -n sleep 100 & P=$!; sleep .3; ip link set lo up
 ip link add w0 type veth peer name w1 netns $P; ip addr add 10.9.1.200/24 dev w0; ip addr add fd00:9:1::fff/64 dev w0 nodad; ip link set w0 up
 nsenter -t $P -n sh -c 'ip link set w1 up; for i in 1 100 101; do ip addr add 10.9.1.$i/24 dev w1; done; for i in 1 100; do ip addr add fd00:9:1::$i/64 dev w1 nodad; done'
 cat > porte.py <<'P'
@@ -827,7 +827,7 @@ for f, h in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
         s = socket.socket(f); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if f == socket.AF_INET6: s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         s.bind((h, p)); s.listen(50); aperti.append(s)
-time.sleep(60)
+time.sleep(100)
 P
 cat > chiama.py <<'P'
 import socket, concurrent.futures as c
@@ -867,6 +867,18 @@ cp zona0 $Z; cp etc/firewallo/filter/lan2wan lan0; W="bash usr/share/firewallo/b
 $W wan2fw <<< $'2\nital\nIT\n1\n\n\n22\nACCEPT\nssh dal wizard\n' > wiz1 2>&1; $W lan2wan <<< $'10.9.3.0/24\n2\n\n3\nru\n53\ndrop\nfuori\n' > wiz2 2>&1
 ( . usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/filter.lib; . usr/share/firewallo/lib/firewallo.lib; CATENA=wan2fw; geo_port udp <<< $'3\nRU\n51820\n\n'; echo "rc $?"; geo_port udp <<< '1'; echo "rc $?"; CATENA=lan2fw; geo_port udp <<< '2'; echo "rc $?" ) > porta 2>&1
 ctl geo off > /dev/null; $W wan2fw <<< $'fd00::/64\n1\n1024:2000\n\n80\nreject\nsei\n' > wiz3 2>&1; ctl list wan2fw > wiz_lista; ctl list lan2wan >> wiz_lista; cp lan0 etc/firewallo/filter/lan2wan; ctl geo on > /dev/null
+# NAT: la 443 va alla 80 solo dall'Italia, davanti a una regola per tutti verso la 22 (chiusa); poi avvio, elenchi nuovi, spento
+Q=etc/firewallo/nat/firewallo.nat; cp $Q nat0; cp zona0 $Z; D="bash usr/share/firewallo/bin/wiz/magic_nat_prerouting.sh"
+ctl nat dnat w0 tcp 443 10.9.1.200 toport 22 > /dev/null; $D <<< $'w0\n2\nital\nIT\n1\n443\n10.9.1.200\n80\nsito web\n' > dnat1 2>&1
+ctl --json nat > nat.json; ctl --json geo > geo_nat.json; ctl --json apply > apply_nat.json; chi nat_it; ctl confirm > /dev/null; ctl save > /dev/null 2>&1; touch acceso; ctl --json status > nat_status.json; rm acceso
+cp var/lib/firewallo/rules.nft nat_salvate; nft flush ruleset; bash usr/libexec/firewallo/firewallo-boot; chi nat_avvio
+cp -a var/lib/firewallo/geo geo_buoni; cp elenco.csv elenco_nat; sed -i 's/,RU$/,IT/' elenco.csv; echo 2000-01 > var/lib/firewallo/geo/month; ctl geo auto; chi nat_nuovi
+rm -r var/lib/firewallo/geo; mv geo_buoni var/lib/firewallo/geo; cp elenco_nat elenco.csv
+for a in 'from geo:XX' 'from fd00::1' 'pippo'; do ctl nat dnat w0 tcp 1 10.0.0.1 $a > /dev/null 2>&1; echo $? >> nat.rc; done; ctl nat edit 1 dnat w0 tcp 443 10.9.1.200 first > /dev/null 2>&1; echo $? >> nat.rc
+ctl nat edit 1 dnat w0 tcp 443 10.9.1.200 toport 80 from 'geo:!IT' > /dev/null; start; chi nat_tranne
+$D <<< $'l0\n10.9.3.0/24\n2\n53\n10.9.1.9\n\ndalla_lan\n' > dnat2 2>&1
+ctl geo off > /dev/null; start; chi nat_off; cp start.out nat_off.out; ctl nat dnat w0 tcp 1 10.0.0.1 from geo:IT > /dev/null 2>&1; echo $? >> nat.rc; $D <<< $'w0\n\n1\n81\n10.9.1.9\n8081\ntutti\n' > dnat3 2>&1
+cp $Q nat_scritto; cp nat0 $Q; ctl geo on > /dev/null
 # il menù geo dice se è acceso, e la prima voce lo cambia
 sed '/^#Regole per paese: gli stessi/,/^#Funzione di start/!d' usr/sbin/firewallo > menu_geo.sh
 ( . usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/firewallo.lib; . ./menu_geo.sh; geo <<< $'1\n3\n1\n7\n'; geo < /dev/null ) > menu_geo 2>&1
@@ -876,7 +888,7 @@ rm var/lib/firewallo/geo/[46]/IT; ctl --json status > manca.json; start; cp star
 cp zona0 $Z; start; nft list ruleset > rispento
 kill $(jobs -p) 2> /dev/null
 A
-( cd "$C" && timeout 90 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
+( cd "$C" && timeout 110 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
 json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not ($2))" "$C/$1"; }
 e() { check "$1" grep -qx "$3" "$C/$2"; }
 check "senza paesi: nessuna regola e nessun servizio in più" bash -c "! grep -q geo '$C/spento' && grep -qx 0 '$C/chiamate_spento'"
@@ -908,6 +920,16 @@ check "wizard: cerca il paese per nome e scrive la regola" bash -c "grep -qE '^I
 check "wizard: verso internet chiede il paese di destinazione" grep -q 'ip saddr 10.9.3.0/24 geo daddr != RU udp dport 53 .*drop' "$C/wiz_lista"
 check "wizard: porta aperta a un paese, solo dalla WAN" bash -c "[ \"\$(grep '^rc\|.*rc [01]\$' '$C/porta' | grep -o 'rc [01]' | tr -d '\n')\" = 'rc 0rc 1rc 1' ] && grep -q 'geo saddr != RU udp dport 51820 counter accept' '$C/wiz_lista'"
 check "wizard da spenta: nessuna domanda sui paesi, e accetta IPv6" bash -c "! grep -qi 'paes\|countr' '$C/wiz3' && grep -q 'ip6 saddr fd00::/64 tcp sport 1024-2000 tcp dport 80 .*reject' '$C/wiz_lista'"
+check "nat, wizard: la regola con il paese va davanti alle altre" json nat.json '[("geo saddr IT tcp dport 443" in r["text"], r["n"]) for r in d["rules"]][:2]==[(True,1),(False,2)] and "sito_web" in d["rules"][0]["text"]'
+check "nat: la regola è nell'elenco dei paesi, apply non salta niente" bash -c "grep -q '\"zone\":\"nat\",\"n\":1' '$C/geo_nat.json' && grep -q '\"skipped\":\[\]' '$C/apply_nat.json'"
+e "nat: la porta girata funziona solo dall'Italia" nat_it '22:00000 80:11111 443:10000'
+check "nat: salvate senza elenchi, status non vede differenze" bash -c "grep -q 'set geo4_IT' '$C/nat_salvate' && ! grep -q '10.9.1.99' '$C/nat_salvate' && grep -q '\"saved\":true' '$C/nat_status.json'"
+check "nat: uguale all'avvio della macchina" cmp "$C/nat_it" "$C/nat_avvio"
+e "nat: elenchi nuovi, valgono subito" nat_nuovi '22:00000 80:11111 443:11100'
+e "nat edit: tutti tranne l'Italia" nat_tranne '22:00000 80:11111 443:01100'
+check "nat: comandi sbagliati, o da spento, rifiutati" bash -c "[ \"\$(tr -d '\n' < '$C/nat.rc')\" = 12221 ]"
+e "geo off: la porta girata per paese si chiude" nat_off '22:00000 80:11111 443:00000'
+check "nat, wizard: niente domanda sul paese dalla LAN o da spento" bash -c "! grep -qi '[0-9]) .*\(paes\|countr\)' '$C/dnat2' '$C/dnat3' && grep -q 'iifname .*l0.* ip saddr 10.9.3.0/24 udp dport 53 .*dnat to 10.9.1.9 ' '$C/nat_scritto' && grep -q 'w0.* tcp dport 81 .*dnat to 10.9.1.9:8081' '$C/nat_scritto'"
 check "menù geo: stato in vista, on/off lo cambia, block da spento dice come accendere" bash -c "[ \"\$(grep -oE 'GeoIP: (ACCESO|SPENTO|ON|OFF)' '$C/menu_geo' | sed 's/.*: //; s/ACCESO/ON/; s/SPENTO/OFF/' | paste -sd' ')\" = 'ON OFF OFF ON ON' ] && grep -q 'are off: firewallo-ctl geo on' '$C/menu_geo'"
 check "elenco sparito: regola saltata e detta, non diventa per tutti" bash -c "[ \$(grep -c 'no addresses for country IT' '$C/senza_elenco') = 2 ] && grep -qx '22:00000 80:11111 443:00000' '$C/senza' && grep -q 'geo update' '$C/manca.json'"
 check "tolte le regole: niente resta" bash -c "! grep -q geo '$C/rispento'"
