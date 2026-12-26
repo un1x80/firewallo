@@ -182,6 +182,17 @@ remove_port() {
 
 
 # Funzione principale di gestione delle porte
+#Porta aperta solo ad alcuni paesi: una regola invece di TCPPORT, che vale per tutti. Torna 1 se non è il caso
+geo_port() { # tcp|udp
+local p
+geo_on && [[ "$CATENA" == wan2* ]] || return 1
+geo_ask "${GEO_ASK_PORT:-Da dove si potrà usare la porta?}" || return 0
+[ "$GEO_PICK" != "" ] || return 1
+read -r -p "$DST_PORT_PROMPT " p
+[ "$p" = "" ] || firewallo-ctl geo accept "$CATENA" from "$GEO_PICK" $1 dport "$p"
+read -r -p "${PRESS_ENTER:-Premi invio per continuare...}" p
+return 0
+}
 manage_ports() {
 
     while true; do
@@ -195,16 +206,14 @@ manage_ports() {
                 $EDITOR $file_path
                 ;;
             2)
-                add_port "TCP" "TCPPORT"
-                update_file
+                geo_port tcp || { add_port "TCP" "TCPPORT" ; update_file ; }
                 ;;
             3)
                 remove_port "TCP" "TCPPORT"
                 update_file
                 ;;
             4)
-                add_port "UDP" "UDPPORT"
-                update_file
+                geo_port udp || { add_port "UDP" "UDPPORT" ; update_file ; }
                 ;;
             5)
                 remove_port "UDP" "UDPPORT"

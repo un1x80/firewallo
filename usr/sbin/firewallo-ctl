@@ -75,6 +75,8 @@ usage: firewallo-ctl [--json] <command>
                   write a rule by country, e.g. geo accept wan2fw from IT udp dport 51820 or
                   geo block wan2fw from RU,CN; !IT is everybody but Italy. A block goes before the
                   other rules. Without tcp or udp it is for both. In add: from geo:IT, to geo:IT
+  geo <on|off>    rules by country are off until "geo on"; off keeps them in the files but does not
+                  load them. Both need apply
   geo countries, geo update
                   known countries; download the lists now (by itself once a month)
   dos             limits against floods from the WAN, and what they dropped since the last apply
@@ -707,24 +709,35 @@ geo_words () { # IT,FR oppure !IT -> GEO_WORDS
 [[ "$1" =~ ^!?[A-Za-z]{2}(,[A-Za-z]{2}){0,19}$ ]] || fail 2 "wrong country '$1' (two letters, e.g. IT or IT,FR; !IT is everybody but Italy)"
 GEO_WORDS=${1^^} ; [[ "$GEO_WORDS" != !* ]] || GEO_WORDS="!= ${GEO_WORDS#!}"
 }
-# La prima volta gli elenchi si scaricano da soli
 geo_need () {
 local s
+geo_on || [ "$1" = on ] || fail 1 "the rules by country are off: firewallo-ctl geo on"
 [ "$(geo_date)" != "" ] && return 0
 s=$(geo_download 2>&1) || fail 1 "cannot download the lists of the countries: $(plain <<< "$s")"
 }
 do_geo () {
 local what=$1 zone=$2 src="" dst="" ip_src="" ip_dst="" proto="" dport="" sport="" comment="" log="" rule f1="" f2="" s c sep="" z n text FILE PORT FAM ADDR GEO_WORDS PUT_FIRST=no PUT_N
 case "$what" in
-	""|update|auto|countries) [ $# -le 1 ] || fail 2 "too many arguments for geo $what" ;;
-	block|accept) ;;
-	*) fail 2 "usage: firewallo-ctl geo [block|accept <zone> from <country> ... | countries | update]" ;;
+	""|update|auto|countries|on|off) [ $# -le 1 ] || fail 2 "too many arguments for geo $what" ;;
+	block|accept) geo_on || fail 1 "the rules by country are off: firewallo-ctl geo on" ;;
+	*) fail 2 "usage: firewallo-ctl geo [block|accept <zone> from <country> ... | countries | update | on | off]" ;;
 esac
 case "$what" in
+	on|off)
+		lock ; FILE=$(readlink -f "$DIRCONF/firewallo.conf")
+		[ $what = off ] || geo_need on
+		ips_conf GEOIP "$([ $what = on ] && echo yes || echo no)"
+		n=$(geo_rules_count)
+		if [ $what = on ] ; then text="${CTL_GEO_ON:-Regole per paese accese.}"
+		else text="${CTL_GEO_OFF:-Regole per paese spente: restano scritte ma non si caricano, né quelle che aprono né quelle che bloccano.}" ; fi
+		[ "${n:-0}" = 0 ] || text="$text ${CTL_GEO_COUNT:-Regole scritte:} $n. ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
+		done_ok "$text"
+		return 0 ;;
 	"")
 		text=$(geo_loaded | grep -oE 'geo[46][A-Z_]+' | cut -c 6- | tr '_' '\n' | sort -u | paste -sd' ')
-		if [ "$JSON" = yes ] ; then printf '{"ok":true,"updated":%s,"source":"DB-IP.com (CC BY 4.0)","loaded":%s,"rules":[' "$(json_str "$(geo_date)")" "$(json_words "$text")"
+		if [ "$JSON" = yes ] ; then printf '{"ok":true,"enabled":%s,"updated":%s,"source":"DB-IP.com (CC BY 4.0)","loaded":%s,"rules":[' "$(json_bool geo_on)" "$(json_str "$(geo_date)")" "$(json_words "$text")"
 		else
+			color_text "blue" "$(if geo_on ; then echo "${CTL_GEO_ON:-Regole per paese accese.}" ; else echo "${CTL_GEO_OFF:-Regole per paese spente: restano scritte ma non si caricano, né quelle che aprono né quelle che bloccano.}" ; fi)"
 			color_text "blue" "${CTL_GEO_LISTS:-Elenchi dei paesi:} $(geo_date) - IP Geolocation by DB-IP.com"
 			echo "${CTL_GEO_LOADED:-Paesi nelle regole attive:} ${text:--}"
 		fi
@@ -738,11 +751,14 @@ case "$what" in
 		[ "$JSON" != yes ] || echo ']}'
 		return 0 ;;
 	countries)
-		geo_need
-		text=$(ls "$GEO_DIR/4" "$GEO_DIR/6" | grep -E '^[A-Z]{2}$' | sort -u | paste -sd' ')
-		if [ "$JSON" = yes ] ; then printf '{"ok":true,"countries":%s}\n' "$(json_words "$text")" ; else fold -s -w 75 <<< "$text" ; fi
+		if [ "$JSON" = yes ] ; then
+			printf '{"ok":true,"countries":['
+			while read -r c text ; do printf '%s{"code":"%s","name":%s}' "$sep" "$c" "$(json_str "$text")" ; sep=, ; done < <(geo_search "")
+			echo ']}'
+		else geo_search "" ; fi
 		return 0 ;;
 	update|auto)
+		[ $what = update ] || geo_on || return 0
 		lock
 		s=$(geo_download 2>&1 9>&-) || fail 1 "lists not updated, the previous ones are still in use: $(plain <<< "$s")"
 		[ $what = auto ] || done_ok "${CTL_GEO_LISTS:-Elenchi dei paesi:} $(geo_date)"

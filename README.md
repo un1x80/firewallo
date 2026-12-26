@@ -127,6 +127,7 @@ firewallo-ctl dos                                        # limits and dropped pa
 firewallo-ctl ips update                                 # IPS with Suricata: download the signatures
 firewallo-ctl ips zone wan2dmz lan2wan on                # zones to check, off by default
 firewallo-ctl ips alert                                  # report only; "ips block" also blocks
+firewallo-ctl geo on
 firewallo-ctl geo accept wan2fw from IT tcp dport 22     # rules by country (IP Geolocation by DB-IP, https://db-ip.com)
 firewallo-ctl geo block wan2fw from RU,CN
 firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254   # static route, then apply

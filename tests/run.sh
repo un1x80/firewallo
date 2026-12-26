@@ -621,12 +621,12 @@ check "dos con un nft che non scrive il burst 5: attivo lo stesso" bash -c "grep
 check "limite scritto male a mano: saltato e detto, il firewall parte" bash -c "grep -q 'WRONG RULE SKIPPED: DOS_UDP_SRC' '$C/sbagliato' && grep -q '\"running\":true' '$C/sbagliato_status.json'"
 
 echo "== firewallo-ctl apply, confirm, rollback, save"
-# systemd qui non c'è: systemd-run finto aspetta 3 secondi (o fallisce, se esiste il file "rotto") e systemctl stop lo ferma
+# systemd qui non c'è: systemd-run finto aspetta 6 secondi (o fallisce, se esiste il file "rotto") e systemctl stop lo ferma
 prepare apply; C=$W/apply; mkdir "$C/bin"
 cat > "$C/bin/systemd-run" <<A
 #!/bin/bash
 echo "\$* accesa=\$(cut -d. -f1 /proc/uptime)" >> "$C/systemd-run.args"; [ ! -e "$C/rotto" ] || exit 1
-setsid bash -c 'sleep 3; exec "\$@" > "$C/timer.out" 2>&1' _ "\${@: -2}" > /dev/null 2>&1 &
+setsid bash -c 'sleep 6; exec "\$@" > "$C/timer.out" 2>&1' _ "\${@: -2}" > /dev/null 2>&1 &
 echo \$! > "$C/timer.pid"
 A
 cat > "$C/bin/systemctl" <<A
@@ -648,12 +648,12 @@ porta "22 7001"; printf '\nnft "add rule inet filter lan2fw sbagliata"\n' >> etc
 prova apply ctl --json apply; con 7001 > apply.con; ctl --json status > pend.json
 prova salva_no ctl save; prova secondi ctl apply 5
 porta "22 7002"; prova apply2 ctl --json apply 90
-sleep 5; regole > tornate; cat etc/firewallo/filter/lan2fw > file_dopo; prova niente ctl confirm
-porta "22 7003"; ctl apply > /dev/null; prova conferma ctl --json confirm; sleep 4; con 7003 > conferma.con
+sleep 8; regole > tornate; cat etc/firewallo/filter/lan2fw > file_dopo; prova niente ctl confirm
+porta "22 7003"; ctl apply > /dev/null; prova conferma ctl --json confirm; sleep 7; con 7003 > conferma.con
 prova salva ctl --json save; grep -c 7003 var/lib/firewallo/rules.nft > salva.con
 porta "22 7004"; ctl apply > /dev/null; prova subito ctl rollback; con 7004 > subito.con; con 7003 >> subito.con
 touch rotto; prova rotto ctl apply; con 7004 > rotto.con; rm rotto
-ctl apply > /dev/null; bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; sleep 4; con 7004 > menu.con
+ctl apply > /dev/null; bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; sleep 7; con 7004 > menu.con
 nft flush ruleset; ctl apply > /dev/null; ctl rollback > /dev/null; nft list ruleset > vuoto
 A
 ( cd "$C" && timeout 80 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
@@ -807,6 +807,7 @@ cat > "$C/bin/curl" <<A
 [ ! -e $C/rete_giu ] || { echo "curl: network down"; exit 6; }
 while [ \$# -gt 0 ]; do [ "\$1" != -o ] || o=\$2; u=\$1; shift; done; echo "\$u" >> $C/scaricati; gzip -c $C/elenco.csv > "\$o"
 A
+printf '#!/bin/bash\nexec %s/usr/sbin/firewallo-ctl "$@"\n' "$C" > "$C/bin/firewallo-ctl"
 chmod +x "$C"/bin/*; : > "$C/chiamate"
 printf '%s\n' '10.9.1.0,10.9.1.99,IT' '10.9.1.100,10.9.1.100,RU' '10.9.1.101,10.9.1.120,FR' '20.0.0.0,20.0.0.255,US' '0.0.0.0,0.0.0.255,ZZ' 'fd00:9:1::,fd00:9:1::ff,IT' 'fd00:9:1::100,fd00:9:1::1ff,RU' '1.2.3.4;id,1.2.3.5,CN' > "$C/elenco.csv"
 cat > "$C/prova.sh" <<'A'
@@ -843,8 +844,10 @@ python3 -I porte.py & sleep .5
 chi() { nsenter -t $P -n python3 -I chiama.py > "$1"; } # porta:IT RU FR IT6 RU6
 sed -i 's/^TCPPORT=.*/TCPPORT="80"/' $Z; cp $Z zona0
 start; nft list ruleset > spento; grep -c geo chiamate > chiamate_spento; chi prima
+cp etc/firewallo/firewallo.conf conf0; ctl geo accept wan2fw from IT tcp dport 22 > /dev/null 2>&1; echo $? > spento.rc; touch rete_giu; ctl geo on > /dev/null 2>&1; echo $? >> spento.rc; rm rete_giu; cmp conf0 etc/firewallo/firewallo.conf; echo $? >> spento.rc
+ctl --json geo > spento.json; ctl --json geo on > on.json; ctl --json geo countries > paesi.json
 no geo pippo; no geo block wan2fw; no geo block wan2boh from RU; no geo block wan2fw from RUS; no geo accept wan2fw from IT; no geo block wan2fw from 'IT;id'; no geo block wan2fw source 10.0.0.1; no geo block wan2fw from RU source 10.0.0.1 dest fd00::1
-touch rete_giu; no geo block wan2fw from RU; rm rete_giu; cmp $Z zona0 && echo intatto > intatto
+no geo block wan2fw from CN; cmp $Z zona0 && echo intatto > intatto
 ctl --json geo accept wan2fw from it tcp dport 22 comment "ssh Italia" > accept.json
 no geo block wan2fw from CN; no geo block wan2fw from XX
 ctl --json geo block wan2fw from RU log > block.json; ctl geo accept wan2fw from '!RU,IT' dport 443 > /dev/null; ctl --json geo block wan2fw from FR source 10.9.1.101 dest 10.9.1.200 tcp dport 80 > block2.json
@@ -853,10 +856,20 @@ ctl --json apply > apply.json; chi dopo; nft list ruleset > acceso; cat chiamate
 ctl confirm > /dev/null; ctl save > /dev/null 2>&1; ctl --json status > status.json; cp var/lib/firewallo/rules.nft salvate; ctl ruleset > ruleset.out
 nft flush ruleset; bash usr/libexec/firewallo/firewallo-boot; chi avvio
 # rollback: i set tornano pieni
-ctl geo block wan2fw from IT > /dev/null; ctl apply > /dev/null; chi tutti_bloccati; ctl rollback > /dev/null; chi tornate
+ctl geo block wan2fw from IT > /dev/null; ctl apply > /dev/null; chi tutti_bloccati; ctl rollback > /dev/null; chi tornate; cp scritto $Z
 # elenchi nuovi: l'indirizzo francese diventa russo, subito e senza apply; poi elenchi rovinati
 echo 2000-01 > var/lib/firewallo/geo/month; sed -i 's/,FR$/,RU/' elenco.csv; cp elenco.csv buono; touch rete_giu; no geo update; rm rete_giu; echo 'x' > elenco.csv; no geo update; cp buono elenco.csv; chi vecchi
 ctl geo auto; chi nuovi; cat var/lib/firewallo/geo/month > mese; date +%Y-%m >> mese; ls var/lib/firewallo/geo > resti; wc -l < scaricati > quante1; ctl geo auto; wc -l < scaricati > quante2
+# spenta: le regole restano nel file ma non si caricano
+ctl --json geo off > off.json; cp $Z zona_off; start; chi spenta; cp start.out spenta.out; ctl --json status > spenta_status.json; touch acceso; : > chiamate; start; cp chiamate chiamate_off; rm acceso; ctl geo on > /dev/null; start; chi riaccesa; cmp $Z zona_off; echo $? > spenta.rc
+# i menù: paese cercato per nome, poi una porta aperta a un paese; da spenta la domanda non c'è
+cp zona0 $Z; cp etc/firewallo/filter/lan2wan lan0; W="bash usr/share/firewallo/bin/wiz/magic_filter.sh"
+$W wan2fw <<< $'2\nital\nIT\n1\n\n\n22\nACCEPT\nssh dal wizard\n' > wiz1 2>&1; $W lan2wan <<< $'10.9.3.0/24\n2\n\n3\nru\n53\ndrop\nfuori\n' > wiz2 2>&1
+( . usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/filter.lib; . usr/share/firewallo/lib/firewallo.lib; CATENA=wan2fw; geo_port udp <<< $'3\nRU\n51820\n\n'; echo "rc $?"; geo_port udp <<< '1'; echo "rc $?"; CATENA=lan2fw; geo_port udp <<< '2'; echo "rc $?" ) > porta 2>&1
+ctl geo off > /dev/null; $W wan2fw <<< $'fd00::/64\n1\n1024:2000\n\n80\nreject\nsei\n' > wiz3 2>&1; ctl list wan2fw > wiz_lista; ctl list lan2wan >> wiz_lista; cp lan0 etc/firewallo/filter/lan2wan; ctl geo on > /dev/null
+# il menù geo dice se è acceso, e la prima voce lo cambia
+sed '/^#Regole per paese: gli stessi/,/^#Funzione di start/!d' usr/sbin/firewallo > menu_geo.sh
+( . usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/firewallo.lib; . ./menu_geo.sh; geo <<< $'1\n3\n1\n7\n'; geo < /dev/null ) > menu_geo 2>&1
 # elenco sparito: "tutti tranne" non deve diventare tutti
 cp zona0 $Z; ctl geo block wan2fw from '!IT' dport 80 > /dev/null; ctl add wan2fw tcp 443 from geo:IT > /dev/null; ctl edit wan2fw 2 tcp 443 from 'geo:!IT' to 10.9.1.200 > edit.out; start; chi tranne; cat $Z > scritto2
 rm var/lib/firewallo/geo/[46]/IT; ctl --json status > manca.json; start; cp start.out senza_elenco; chi senza
@@ -867,8 +880,10 @@ A
 json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not ($2))" "$C/$1"; }
 e() { check "$1" grep -qx "$3" "$C/$2"; }
 check "senza paesi: nessuna regola e nessun servizio in più" bash -c "! grep -q geo '$C/spento' && grep -qx 0 '$C/chiamate_spento'"
+check "di fabbrica spenta: regole rifiutate, e senza rete geo on non cambia niente" bash -c "[ \"\$(tr -d '\n' < '$C/spento.rc')\" = 110 ] && grep -q '\"enabled\":false' '$C/spento.json' && grep -q '\"ok\":true' '$C/on.json'"
+check "paesi con il nome" json paesi.json '{x["code"]:x["name"] for x in d["countries"]}["IT"] in ("Italia","Italy") and len(d["countries"])>240'
 e "prima: aperta solo la porta 80, a tutti" prima '22:00000 80:11111 443:00000'
-check "comandi sbagliati o rete giù: rifiutati, file intatto" bash -c "[ \"\$(head -9 '$C/no.rc' | tr -d '\n')\" = 222222221 ] && [ -s '$C/intatto' ]"
+check "comandi sbagliati: rifiutati, file intatto" bash -c "[ \"\$(head -9 '$C/no.rc' | tr -d '\n')\" = 222222221 ] && [ -s '$C/intatto' ]"
 check "paese senza indirizzi (o riga strana nel file scaricato): rifiutato" bash -c "[ \"\$(sed -n 10,11p '$C/no.rc' | tr -d '\n')\" = 11 ]"
 check "nel file: una riga sola per IPv4 e IPv6" bash -c "grep -q 'wan2fw geo saddr IT tcp dport 22 counter accept' '$C/scritto' && [ \$(grep -c 'geo saddr' '$C/scritto') = 4 ]"
 check "block: va davanti alle altre regole, accept in fondo" json lista.json '[("drop" in r["text"], r["text"].split()[2]) for r in d["zones"][0]["rules"]]==[(True,"RU"),(True,"FR"),(False,"IT"),(False,"!=")]'
@@ -886,6 +901,14 @@ e "elenchi nuovi: valgono subito, senza apply" nuovi '22:10010 80:10010 443:0000
 check "auto: scarica una volta al mese, niente resti" bash -c "[ \$(sort -u '$C/mese' | wc -l) = 1 ] && [ \$(cat '$C/quante1') = \$(cat '$C/quante2') ] && [ \"\$(tr '\n' ' ' < '$C/resti')\" = '4 6 month ' ]"
 e "tutti tranne IT, e add/edit con geo:" tranne '22:00000 80:10010 443:01100'
 check "edit: con un indirizzo la regola è solo IPv4" grep -q 'geo saddr != IT ip daddr 10.9.1.200 tcp dport 443' "$C/scritto2"
+e "geo off: le regole per paese non valgono più" spenta '22:00000 80:11111 443:00000'
+check "geo off: regole ancora nel file, detto in status, nessun errore, timer spento" bash -c "grep -qx 0 '$C/spenta.rc' && ! grep -q WRONG '$C/spenta.out' && grep -q 'geo on' '$C/spenta_status.json' && grep -q 'disable --now firewallo-geo.timer' '$C/chiamate_off'"
+check "geo on di nuovo: tutto come prima" cmp "$C/nuovi" "$C/riaccesa"
+check "wizard: cerca il paese per nome e scrive la regola" bash -c "grep -qE '^IT  Ital' '$C/wiz1' && grep -q 'geo saddr IT tcp dport 22 log .*accept comment \"ssh_dal_wizard\"' '$C/wiz_lista'"
+check "wizard: verso internet chiede il paese di destinazione" grep -q 'ip saddr 10.9.3.0/24 geo daddr != RU udp dport 53 .*drop' "$C/wiz_lista"
+check "wizard: porta aperta a un paese, solo dalla WAN" bash -c "[ \"\$(grep '^rc\|.*rc [01]\$' '$C/porta' | grep -o 'rc [01]' | tr -d '\n')\" = 'rc 0rc 1rc 1' ] && grep -q 'geo saddr != RU udp dport 51820 counter accept' '$C/wiz_lista'"
+check "wizard da spenta: nessuna domanda sui paesi, e accetta IPv6" bash -c "! grep -qi 'paes\|countr' '$C/wiz3' && grep -q 'ip6 saddr fd00::/64 tcp sport 1024-2000 tcp dport 80 .*reject' '$C/wiz_lista'"
+check "menù geo: stato in vista, on/off lo cambia, block da spento dice come accendere" bash -c "[ \"\$(grep -oE 'GeoIP: (ACCESO|SPENTO|ON|OFF)' '$C/menu_geo' | sed 's/.*: //; s/ACCESO/ON/; s/SPENTO/OFF/' | paste -sd' ')\" = 'ON OFF OFF ON ON' ] && grep -q 'are off: firewallo-ctl geo on' '$C/menu_geo'"
 check "elenco sparito: regola saltata e detta, non diventa per tutti" bash -c "[ \$(grep -c 'no addresses for country IT' '$C/senza_elenco') = 2 ] && grep -qx '22:00000 80:11111 443:00000' '$C/senza' && grep -q 'geo update' '$C/manca.json'"
 check "tolte le regole: niente resta" bash -c "! grep -q geo '$C/rispento'"
 

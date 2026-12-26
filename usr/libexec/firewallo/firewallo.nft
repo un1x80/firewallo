@@ -133,6 +133,7 @@ else
 	#Un paese: una regola per IPv4 e una per IPv6, e i set con gli indirizzi (li riempie carica_regole)
 	if [[ "$regola" =~ $GEO_RE ]] && [[ "$regola" == *"rule inet filter "* ]] ; then
 		local nome
+		geo_on || { echo "GEOIP off, not loaded: $regola" ; return ; }
 		if ! geo_expand "$regola" ; then echo "WRONG RULE SKIPPED: $regola"$'\n'"    Error: $GEO_ERR" >&2 ; return ; fi
 		for nome in $GEO_SETS ; do
 			grep -qF "add set inet filter $nome " $FILEREGOLE || printf '#REGOLA\n%s\n' "$(geo_set $nome)" >> $FILEREGOLE

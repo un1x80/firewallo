@@ -5,8 +5,13 @@
 #un file per paese: i set si riempiono da lì, nelle regole salvate restano vuoti (sono grandi, e si aggiornano da soli).
 GEO_DIR="/var/lib/firewallo/geo"
 GEO_TIMER="firewallo-geo.timer"
+GEO_NAMES="/usr/share/firewallo/data/countries"
 GEO_URL=${GEO_URL:-https://download.db-ip.com/free/dbip-country-lite-%s.csv.gz} #%s: anno-mese
 GEO_RE='(^|[[:space:]])geo[[:space:]]+(saddr|daddr)[[:space:]]+(!=[[:space:]]*)?([A-Za-z]{2}(,[A-Za-z]{2})*)([[:space:]]|$)'
+
+#Si accendono con GEOIP="yes" in firewallo.conf (firewallo-ctl geo on). Da spente le regole restano nei file e non si caricano
+geo_on () { [ "$GEOIP" = yes ] ; }
+geo_rules_count () { cat "$DIRCONF"/filter/*2* 2>/dev/null | grep -cE '^[^#]*[" ]geo +(saddr|daddr) ' ; }
 
 geo_known () { [[ "$1" =~ ^[A-Z]{2}$ ]] && { [ -s "$GEO_DIR/4/$1" ] || [ -s "$GEO_DIR/6/$1" ] ; } ; }
 
@@ -113,9 +118,49 @@ geo_elements vuota <<< "$sets" | $NFT -f - 2>&1 | grep -o 'Error: .*' | head -1
 #Avvisi per il menù e per status
 geo_status () {
 local sets name empty="" out
+if ! geo_on ; then
+	out=$(geo_rules_count)
+	[ "${out:-0}" = 0 ] || color_text "yellow" "${GEO_OFF_RULES:-Regole per paese spente (firewallo-ctl geo on), non caricate:} $out"
+	return 0
+fi
 sets=$(geo_loaded) || return 0
 for name in $(grep -oE 'geo[46][A-Z_]+' <<< "$sets" | cut -c 6- | tr '_' '\n' | sort -u) ; do geo_known "$name" || empty="$empty $name" ; done
 [ "$empty" = "" ] || color_text "red" "${GEO_EMPTY:-Paesi senza elenco di indirizzi, le loro regole non funzionano (firewallo-ctl geo update):}$empty"
 out=$(geo_date)
 [ "$out" = "" ] || [ "$(( ( $(date +%s) - $(date -d "$out-01" +%s) ) / 86400 ))" -lt 75 ] || color_text "yellow" "${GEO_OLD:-Elenchi dei paesi vecchi (firewallo-ctl geo update):} $out"
+}
+
+#Paesi con un nome o un codice che contiene il testo: "IT Italia"
+geo_search () {
+local col=3
+[ "$LANG" != it ] || col=2
+grep -v '^#' "$GEO_NAMES" | awk -F'|' -v c=$col -v t="$1" 'BEGIN { t = tolower(t) } t == "" || index(tolower($1), t) || index(tolower($2), t) || index(tolower($3), t) { print $1 "  " $c }'
+}
+#Domanda dei menù -> GEO_PICK: vuoto per tutti, IT,FR oppure !IT. Torna 1 se finisce l'input
+geo_ask () { # domanda
+local n text c ok
+GEO_PICK=""
+while : ; do
+	echo ; echo "$1"
+	echo "1) ${GEO_ASK_ALL:-ovunque, senza guardare il paese}"
+	echo "2) ${GEO_ASK_ONLY:-solo alcuni paesi}"
+	echo "3) ${GEO_ASK_NOT:-tutti tranne alcuni paesi}"
+	read -r -p "1-3: " n || return 1
+	case "$n" in 1) return 0 ;; 2|3) ;; *) continue ;; esac
+	while : ; do
+		read -r -p "${GEO_ASK_WHICH:-Paesi (es. IT,FR), parte del nome per cercarli, ? per vederli tutti, invio per tornare indietro:} " text || return 1
+		[ "$text" != "" ] || break
+		if [ "$text" = "?" ] ; then geo_search "" | pr -t -4 -w "${COLUMNS:-120}" -l 70 ; continue ; fi
+		ok=yes ; GEO_PICK=$(tr -d ' ' <<< "${text^^}")
+		[[ "$GEO_PICK" =~ ^[A-Z]{2}(,[A-Z]{2}){0,19}$ ]] || ok=no
+		[ $ok = no ] || for c in ${GEO_PICK//,/ } ; do geo_known "$c" || ok=no ; done
+		if [ $ok = yes ] ; then
+			for c in ${GEO_PICK//,/ } ; do geo_search "$c" | grep "^$c " ; done
+			[ "$n" = 2 ] || GEO_PICK="!$GEO_PICK"
+			return 0
+		fi
+		GEO_PICK=""
+		geo_search "$text" | grep . || echo "${GEO_ASK_NONE:-Nessun paese trovato.}"
+	done
+done
 }

@@ -119,19 +119,38 @@ select opt in "list" "add" "del" "edit" "script" "exit" ; do
 done
 }
 
-#Regole per paese: gli stessi comandi di firewallo-ctl
+#Regole per paese: gli stessi comandi di firewallo-ctl. Lo stato si rilegge e si mostra a ogni giro, anche nel prompt
 geo () {
-local opt words
-PS3="geo: "
-select opt in "list" "block" "accept" "countries" "update" "exit" ; do
-	case "$opt" in
-		list) firewallo-ctl geo | less ;;
-		block|accept)
-			read -r -p "${GEO_ASK:-Zona e condizioni (es. wan2fw from IT tcp dport 22):} " words
-			set -f ; firewallo-ctl geo $opt $words ; set +f ;;
-		countries|update) firewallo-ctl geo $opt ;;
-		exit) break ;;
-	esac
+local opt words PS3 stato altro n attive nota
+while : ; do
+	GEOIP="" ; source $DIRCONF/firewallo.conf
+	n=$(geo_rules_count) ; attive=$(geo_loaded | grep -c 'geo[46]_') ; nota=""
+	echo
+	if geo_on ; then
+		stato="${GEO_STATE_ON:-ACCESO}" ; altro=off
+		[ "$n" = 0 ] || [ "$attive" != 0 ] || nota=" ${GEO_TO_APPLY:-(si attivano con firewallo-ctl apply)}"
+		color_text "green" "GeoIP: $stato - ${GEO_COUNT:-regole per paese scritte:} $n$nota"
+	else
+		stato="${GEO_STATE_OFF:-SPENTO}" ; altro=on
+		[ "$n" = 0 ] || nota=" ${GEO_NOT_LOADED:-(non caricate)}"
+		[ "$attive" = 0 ] || nota=" ${GEO_STILL:-(ancora attive: si tolgono con firewallo-ctl apply)}"
+		color_text "red" "GeoIP: $stato - ${GEO_COUNT:-regole per paese scritte:} $n$nota"
+	fi
+	PS3="geo [$stato]: "
+	select opt in "$altro" "list" "block" "accept" "countries" "update" "exit" ; do
+		case "$opt" in
+			list|countries) firewallo-ctl geo ${opt#list} | less -R ;;
+			block|accept)
+				geo_on || { firewallo-ctl geo $opt ; break ; }
+				read -r -p "${GEO_ASK:-Zona e condizioni (es. wan2fw from IT tcp dport 22):} " words
+				set -f ; firewallo-ctl geo $opt $words ; set +f ;;
+			on|off|update) firewallo-ctl geo $opt ;;
+			exit) return ;;
+			*) continue ;;
+		esac
+		break
+	done
+	[ "$opt" != "" ] || return #input finito
 done
 }
 

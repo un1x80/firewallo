@@ -135,6 +135,10 @@ the rest is effective at once. While Suricata is stopped or starting the traffic
 connections it sees the name of the site, not the content.
 .SS Rules by country
 .TP
+.BR "geo on" " | " "geo off"
+they are off until geo on, which downloads the lists. With geo off the rules stay in the files but are not loaded: ports opened
+to a country close, blocked countries are no longer blocked. When they are on, the menu asks for the country when you add a rule or a port
+.TP
 .BR "geo block" " | " "geo accept" " \fIzone\fR [" from " \fIcountry\fR] [" to " \fIcountry\fR] [" source " \fIaddress\fR] [" dest " \fIaddress\fR] [" tcp " | " udp "] [" dport " \fIport\fR] [" sport " \fIport\fR] [" comment " \fItext\fR] [" log ]
 write a rule in the zone, e.g. geo accept wan2fw from IT udp dport 51820, or geo block wan2fw from RU,CN.
 Countries have two letters, up to 20 with commas; !IT is everybody but Italy. Without tcp or udp the rule is for both.
@@ -147,7 +151,7 @@ rules by country, countries in the running rules and month of the lists
 .B geo countries
 .TP
 .B geo update
-download the lists. It happens by itself with the first rule and then once a month, while a rule uses a country
+download the lists. It happens by itself with geo on and then once a month, while a rule uses a country
 .PP
 The rules are changed with edit, move and del like the others; add accepts from geo:IT and to geo:IT, and the text
 geo saddr IT or geo daddr IT can be used in any filter rule. They need
