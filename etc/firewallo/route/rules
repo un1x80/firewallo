@@ -1,0 +1,10 @@
+# SD-WAN rules: which traffic goes to which profile (or line). The first one that matches is used, the rest of the traffic uses the
+# lines in their order. Better written with "firewallo-ctl sdwan rule add".
+#
+# <profile or line> [in <lan|dmz|vpns|interface>] [from <address>,...] [to <address>,...] [tcp|udp [<port>,...]] [dscp <n>] [only]
+#
+# Addresses can be geo:IT (or geo:!IT) too, and !10.0.0.0/8 is everything else. only: if the lines of the profile do not work the
+# traffic is refused, it does not use the others.
+#
+# voice in lan udp 5060,10000:20000 # phones
+# backup from 10.50.50.0/24 only # guests

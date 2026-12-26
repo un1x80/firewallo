@@ -160,9 +160,15 @@ local opt words PS3="sdwan: " altro
 while : ; do
 	SDWAN="" ; source $DIRCONF/firewallo.conf
 	echo ; firewallo-ctl sdwan
+	echo "${SDWAN_PROFILES_TITLE:-Profili:}" ; firewallo-ctl sdwan profile ; echo "${SDWAN_RULES_TITLE:-Regole di traffico:}" ; firewallo-ctl sdwan rule
 	altro=failover ; ! sdwan_on || altro=off
-	select opt in "$altro" "add" "del" "move" "edit" "exit" ; do
+	select opt in "$altro" "add" "del" "move" "edit" "profile" "del_profile" "rule" "del_rule" "move_rule" "exit" ; do
 		case "$opt" in
+			profile|rule) $DIRBIN/wiz/magic_sdwan.sh $opt ;;
+			del_profile) read -r -p "${SDWAN_ASK_DELP:-Nome del profilo da togliere:} " words ; firewallo-ctl sdwan profile del "$words" ;;
+			del_rule) read -r -p "${SDWAN_ASK_DELR:-Numero della regola da togliere:} " words ; firewallo-ctl sdwan rule del "$words" ;;
+			move_rule) read -r -p "${SDWAN_ASK_MOVER:-Numero della regola e numero nuovo (es. 3 1):} " words
+				set -f ; firewallo-ctl sdwan rule move $words ; set +f ;;
 			failover|off) firewallo-ctl sdwan $opt ;;
 			add) read -r -p "${SDWAN_ASK_ADD:-Nome, interfaccia e gateway (es. riserva ens22 via 192.168.0.254):} " words
 				set -f ; firewallo-ctl sdwan add $words ; set +f ;;

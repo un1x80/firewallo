@@ -89,6 +89,17 @@ usage: firewallo-ctl [--json] <command>
   sdwan move <name> <position>
   sdwan <failover|off>
                   use the first line that works, or only the default route of the system. All need apply
+  sdwan profile   profiles: which lines to use and how to choose
+  sdwan profile <add|edit> <name> <first|latency|jitter|loss|balance> <line>,<line>
+      [max-latency <ms>] [max-jitter <ms>] [max-loss <%>] [comment <text>], sdwan profile del <name>
+                  e.g. sdwan profile add voice jitter fiber,backup max-latency 150 max-jitter 30 max-loss 1
+                  sdwan profile add web balance fiber:3,backup:1
+  sdwan rule      which traffic goes to which profile or line: the first rule that matches is used
+  sdwan rule <add|edit <n>> <profile|line> [in <lan|dmz|vpns|interface>] [from <address>] [to <address>]
+      [tcp|udp|icmp [<port>,<port>]] [dscp <n>] [only] [comment <text>]
+                  e.g. sdwan rule add voice in lan udp 5060,10000:20000. Addresses can be geo:IT too
+                  only: refuse the traffic when those lines do not work
+  sdwan rule del <n>, sdwan rule move <n> <new n>
   geo             rules by country, and how old the lists of addresses are
   geo <block|accept> <zone> [from <country>] [to <country>] [source <address>] [dest <address>]
       [tcp|udp] [dport <port>] [sport <port>] [comment <text>] [log]
@@ -116,7 +127,7 @@ usage: firewallo-ctl [--json] <command>
   logs [1m|1h|1d|1w] [text]
                   firewall log lines, the last 500
   read <file>, write <file> <md5 of the current content, or new> <new content in base64>
-                  file: a zone, dpi, conf, nat, mangle, routes (static routes), lines (SD-WAN),
+                  file: a zone, dpi, conf, nat, mangle, routes (static routes), lines, profiles, rules (SD-WAN),
                   route (your own script), interfaces, sysctl
   export [file], import <file>
                   back up and restore /etc/firewallo; with --json as base64, import base64:...
@@ -1004,15 +1015,179 @@ journalctl -k -q --no-pager -o short-iso --since "$since" 2>/dev/null | grep -E 
 }
 
 # ---------- sdwan ----------
+#Cambia una riga di lines, profiles o rules senza toccare le altre e i commenti. La riga si indica con il nome, nelle regole con il numero
+sdwan_change () { # lines|profiles|rules add|edit|del|move quale posizione testo -> CHANGED
+local kind=$1 what=$2 sel=$3 to=$4 text=$5 row name pos="" n="" i=0 all=() data=() err tmp thing=line
+case $kind in profiles) thing=profile ;; rules) thing=rule ;; esac
+mapfile -t all < "$FILE"
+for row in "${!all[@]}" ; do
+	read -r name _ <<< "${all[$row]%%#*}"
+	[ "$name" != "" ] || continue
+	data+=("$row") ; i=$((i+1))
+	[ $kind != rules ] || name=$i
+	#Si può togliere anche una riga sbagliata, con il suo nome
+	[ "$name" != "$sel" ] || [ "$n" != "" ] || { n=$row ; pos=$i ; }
+done
+if [ $what = add ] ; then
+	[ "$n" = "" ] || [ $kind = rules ] || fail 1 "there is already a $thing called $sel: use edit"
+	all+=("$text")
+else
+	[ "$n" != "" ] || fail 1 "there is no $thing $([ $kind = rules ] && echo "number $sel" || echo "called '$sel'")"
+	case $what in
+		edit) all[$n]=$text ;;
+		del) text=${all[$n]} ; unset "all[$n]" ;;
+		move)
+			[[ "$to" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$to" -le ${#data[@]} ] || fail 2 "wrong position '$to'"
+			[ "$to" != "$pos" ] || fail 1 "$sel is already number $to"
+			text=${all[$n]} ; i=${data[$(( to - 1 ))]} ; unset "all[$n]"
+			if [ "$to" -lt "$pos" ] ; then all[$i]="$text"$'\n'"${all[$i]}" ; else all[$i]="${all[$i]}"$'\n'"$text" ; fi ;;
+	esac
+fi
+tmp=$(printf '%s\n' "${all[@]}")
+#Togliere o cambiare una linea (o un profilo) non deve lasciare senza chi la usa
+if [ $what != move ] ; then
+	err=$(comm -13 <(sdwan_errors "$SDWAN_FILE" "$SDWAN_PROFILES" "$SDWAN_RULES" | sort) <(
+		case $kind in
+			lines) sdwan_errors <(echo "$tmp") "$SDWAN_PROFILES" "$SDWAN_RULES" ;;
+			profiles) sdwan_errors "$SDWAN_FILE" <(echo "$tmp") "$SDWAN_RULES" ;;
+			rules) sdwan_errors "$SDWAN_FILE" "$SDWAN_PROFILES" <(echo "$tmp") ;;
+		esac | sort) | head -1)
+	[ "$err" = "" ] || fail 1 "$err"
+fi
+printf '%s\n' "$tmp" | replace_file $kind text || fail 1 "cannot change $FILE"
+CHANGED=$text
+}
+sdwan_errors () { # linee profili regole: "motivo (riga)". I file si leggono una volta sola, possono essere pipe
+local a b c
+a=$(cat "$1" 2>/dev/null) ; b=$(cat "$2" 2>/dev/null) ; c=$(cat "$3" 2>/dev/null)
+sdwan_names <(echo "$a") <(echo "$b")
+{ sdwan_parse <(echo "$a") ; sdwan_parse_more profiles <(echo "$b") ; sdwan_parse_more rules <(echo "$c") ; } |
+	awk -F'|' '$2 == "errore" { print $3 " (" $4 ")" }'
+}
+sdwan_file () { # file: lo crea se manca
+FILE=$1
+[ -e "$FILE" ] || { mkdir -p "${FILE%/*}" && install -m 644 /dev/null "$FILE" ; } || fail 1 "cannot create $FILE"
+}
+sdwan_use () { # nome [only] -> USE, le linee che un profilo sta usando
+USE=$(awk -F'|' -v n="$1" -v o="$2" 'FILENAME == ARGV[1] { c["@" $1] = $2 ; next } /^[0-9]/ { nome[$1] = $2 }
+	/^@/ && $2 == n && $8 == o { k = split(c[$1], a, ",") ; for (i = 1 ; i <= k ; i++) { sub(/:.*/, "", a[i]) ; if (a[i] in nome) printf "%s ", nome[a[i]] } ; exit }' \
+	<(cat "$SDWAN_CHOICE" 2>/dev/null) <(cat "$SDWAN_RUN" 2>/dev/null)) ; USE=${USE% }
+}
+sdwan_comment () { # parole: toglie "comment testo" dal fondo -> COMMENT WORDS
+local n=$(( $# - 1 ))
+COMMENT="" ; WORDS=("$@")
+[ $# -ge 2 ] && [ "${!n}" = comment ] || return 0
+COMMENT=${!#} ; comment_ok "$COMMENT" ; WORDS=("${@:1:$(( $# - 2 ))}")
+}
+sdwan_done () { # cosa testo
+local text="$1 $2."
+sdwan_on || text="$text ${CTL_SDWAN_OFF:-SD-WAN spento, si accende con: firewallo-ctl sdwan failover.}"
+done_ok "$text ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
+}
+do_sdwan_profile () {
+local what=$1 n name how lines lat jit loss comment sep="" loaded text l w ids row FILE COMMENT WORDS CHANGED USE SEP2
+case "$what:$#" in
+	:0|del:2) ;;
+	add:*|edit:*) [ $# -ge 4 ] || fail 2 "usage: firewallo-ctl sdwan profile $what <name> <first|latency|jitter|loss|balance> <line>,<line> [max-latency <ms>] [max-jitter <ms>] [max-loss <%>] [comment <text>]" ;;
+	*) fail 2 "usage: firewallo-ctl sdwan profile [add|edit <name> <first|latency|jitter|loss|balance> <line>,<line> ... | del <name>]" ;;
+esac
+if [ "$what" = "" ] ; then
+	sdwan_names
+	[ "$JSON" != yes ] || printf '{"ok":true,"profiles":['
+	while IFS='|' read -r n name how lines lat jit loss comment ; do
+		[ "$n" != "" ] || continue
+		if [ "$name" = errore ] ; then
+			[ "$JSON" != yes ] || { printf '%s{"n":%s,"error":%s,"text":%s}' "$sep" "$n" "$(json_str "$how")" "$(json_str "$lines")" ; sep=, ; continue ; }
+			color_text "red" "$(printf '%3d  %s (%s)' "$n" "$lines" "$how")" ; continue
+		fi
+		ids="" ; row=""
+		for l in ${lines//,/ } ; do
+			w=${l#"${l%%:*}"} ; w=${w#:} ; l=${l%%:*}
+			ids="$ids${ids:+,}$(sdwan_lines | awk -F'|' -v n="$l" '$2 == n {print $1}'):${w:-1}" ; row="$row${row:+,}{\"name\":\"$l\",\"weight\":${w:-1}}"
+		done
+		loaded=no ; ! grep -qE "^@[0-9]+\|$name\|$how\|$ids\|$lat\|$jit\|$loss\|\$" "$SDWAN_RUN" 2>/dev/null || loaded=yes
+		USE="" ; [ $loaded = no ] || sdwan_use "$name"
+		if [ "$JSON" = yes ] ; then
+			printf '%s{"n":%s,"name":"%s","how":"%s","lines":[%s],"max_latency":%s,"max_jitter":%s,"max_loss":%s,"comment":%s,"loaded":%s,"using":%s}' "$sep" "$n" "$name" "$how" "$row" \
+				"${lat:-null}" "${jit:-null}" "${loss:-null}" "$(json_str "$comment")" "$(json_bool [ $loaded = yes ])" "$(json_words "$USE")" ; sep=,
+		else
+			P_NAME=$name ; P_HOW=$how ; P_LINES=$lines ; P_LAT=$lat ; P_JIT=$jit ; P_LOSS=$loss
+			text=${CTL_ROUTE_NEW:-da caricare con apply} ; [ $loaded = no ] || text="${CTL_SDWAN_USING:-usa:} ${USE:--}"
+			printf '%3d  %s%s  [%s]\n' "$n" "$(sdwan_profile_text)" "${comment:+  # $comment}" "$text"
+		fi
+	done <<< "$(sdwan_parse_more profiles "$SDWAN_PROFILES")"
+	[ "$JSON" != yes ] || echo ']}'
+	return 0
+fi
+lock ; sdwan_file "$SDWAN_PROFILES" ; text="" ; name=$2
+if [ $what != del ] ; then
+	shift ; sdwan_comment "$@" ; sdwan_names ; sdwan_profile_words "${WORDS[@]}" || fail 2 "$P_ERR"
+	text="$(sdwan_profile_text)${COMMENT:+ # $COMMENT}"
+fi
+sdwan_change profiles $what "$name" "" "$text"
+case $what in add) name=${CTL_SDWAN_PADDED:-Aggiunto il profilo} ;; edit) name=${CTL_SDWAN_PEDITED:-Cambiato il profilo} ;; del) name=${CTL_SDWAN_PDELETED:-Tolto il profilo} ;; esac
+sdwan_done "$name" "$CHANGED"
+}
+do_sdwan_rule () {
+local what=$1 n target only in from to proto ports dscp match rule comment sep="" loaded count text list err name FILE COMMENT WORDS CHANGED USE
+case "$what:$#" in
+	:0|del:2|move:3) ;;
+	add:*) [ $# -ge 2 ] || fail 2 "usage: firewallo-ctl sdwan rule add <profile|line> [in <lan|dmz|vpns|interface>] [from <address>] [to <address>] [tcp|udp|icmp [<port>]] [dscp <n>] [only] [comment <text>]" ;;
+	edit:*) [ $# -ge 3 ] || fail 2 "usage: firewallo-ctl sdwan rule edit <n> <profile|line> ..." ;;
+	*) fail 2 "usage: firewallo-ctl sdwan rule [add <profile|line> ... | edit <n> <profile|line> ... | del <n> | move <n> <new n>]" ;;
+esac
+if [ "$what" = "" ] ; then
+	sdwan_names ; list=$($NFT list chain ip mangle sdwan_rules 2>/dev/null)
+	[ "$JSON" != yes ] || printf '{"ok":true,"rules":['
+	while IFS='|' read -r n target only in from to proto ports dscp match rule comment ; do
+		[ "$n" != "" ] || continue
+		if [ "$target" = errore ] ; then
+			[ "$JSON" != yes ] || { printf '%s{"n":%s,"error":%s,"text":%s}' "$sep" "$n" "$(json_str "$only")" "$(json_str "$in")" ; sep=, ; continue ; }
+			color_text "red" "$(printf '%3d  %s (%s)' "$n" "$in" "$only")" ; continue
+		fi
+		loaded=no ; count="" ; USE=""
+		if grep -qxF "*$n|$rule" "$SDWAN_RUN" 2>/dev/null && count=$(grep "comment \"SDWAN rule $n\"" <<< "$list" | sed -nE 's/.*counter packets ([0-9]+) .*/\1/p') && [ "$count" != "" ] ; then
+			loaded=yes ; sdwan_use "$target" "$only"
+		fi
+		if [ "$JSON" = yes ] ; then
+			printf '%s{"n":%s,"target":"%s","only":%s,"in":"%s","from":"%s","to":"%s","proto":"%s","ports":"%s","dscp":%s,"text":%s,"comment":%s,"loaded":%s,"connections":%s,"using":%s}' "$sep" "$n" "$target" "$(json_bool [ "$only" != "" ])" \
+				"$in" "$from" "$to" "$proto" "$ports" "${dscp:-null}" "$(json_str "$rule")" "$(json_str "$comment")" "$(json_bool [ $loaded = yes ])" "${count:-null}" "$(json_words "$USE")" ; sep=,
+		else
+			text=${CTL_ROUTE_NEW:-da caricare con apply} ; [ $loaded = no ] || text="${CTL_SDWAN_USING:-usa:} ${USE:--}, ${CTL_SDWAN_CONNS:-connessioni:} $count"
+			printf '%3d  %s%s  [%s]\n' "$n" "$rule" "${comment:+  # $comment}" "$text"
+		fi
+	done <<< "$(sdwan_parse_more rules "$SDWAN_RULES")"
+	[ "$JSON" != yes ] || echo ']}'
+	return 0
+fi
+lock ; sdwan_file "$SDWAN_RULES" ; text="" ; n=""
+[ $what = add ] || { [[ "$2" =~ ^[1-9][0-9]{0,2}$ ]] && n=$2 || fail 2 "wrong number '$2'" ; }
+if [ $what = add ] || [ $what = edit ] ; then
+	shift $([ $what = add ] && echo 1 || echo 2) ; sdwan_comment "$@" ; sdwan_names ; sdwan_rule_words "${WORDS[@]}" || fail 2 "$M_ERR"
+	text="$(sdwan_rule_text)${COMMENT:+ # $COMMENT}"
+	#La prova di nft: reti che si sovrappongono, paesi senza elenco
+	match="${M_MATCH}counter accept"
+	if [[ "$match" =~ $GEO_RE ]] ; then geo_need ; geo_expand "$match" 4 || fail 1 "$GEO_ERR" ; else GEO_RULES=("$match") ; GEO_SETS="" ; fi
+	err=$( {
+		printf 'add table ip firewallo_check\nadd chain ip firewallo_check c\n'
+		for name in $GEO_SETS ; do geo_set "$name" "ip firewallo_check" ; done
+		printf 'add rule ip firewallo_check c %s\n' "${GEO_RULES[0]}"
+	} | $NFT -c -f - 2>&1) || fail 1 "nft refuses the rule: $(grep -o 'Error: .*' <<< "$err" | head -1)"
+fi
+sdwan_change rules $what "$n" "$3" "$text"
+case $what in add) name=${CTL_SDWAN_RADDED:-Aggiunta la regola SD-WAN} ;; edit) name="${CTL_SDWAN_REDITED:-Cambiata la regola SD-WAN} $n:" ;; del) name="${CTL_SDWAN_RDELETED:-Tolta la regola SD-WAN} $n:" ;; move) name="${CTL_SDWAN_RMOVED:-Spostata la regola SD-WAN, ora è la numero} $3:" ;; esac
+sdwan_done "$name" "$CHANGED"
+}
 do_sdwan () {
-local what=$1 n name dev via check comment sep="" text FILE="$SDWAN_FILE" rows row active loaded state since ms used pos i all=() data=()
+local what=$1 n name dev via check comment sep="" text FILE="$SDWAN_FILE" rows active loaded state since ms jit loss used CHANGED COMMENT WORDS
+case "$what" in profile|rule) shift ; do_sdwan_$what "$@" ; return ;; esac
 case "$what:$#" in
 	:0|failover:1|off:1|del:2|move:3) ;;
 	add:*|edit:*) [ $# -ge 3 ] || fail 2 "usage: firewallo-ctl sdwan $what <name> <interface> [via <gateway>] [check <address>,<address>] [comment <text>]" ;;
-	*) fail 2 "usage: firewallo-ctl sdwan [add|edit <name> <interface> [via <gateway>] [check <address>,<address>] [comment <text>] | del <name> | move <name> <position> | failover | off]" ;;
+	*) fail 2 "usage: firewallo-ctl sdwan [add|edit <name> <interface> [via <gateway>] [check <address>,<address>] [comment <text>] | del <name> | move <name> <position> | failover | off | profile ... | rule ...]" ;;
 esac
 [ "$what" = "" ] || lock
-[ -e "$FILE" ] || [ "$what" = "" ] || { mkdir -p "${FILE%/*}" && install -m 644 /dev/null "$FILE" ; } || fail 1 "cannot create $FILE"
+[ "$what" = "" ] || sdwan_file "$FILE"
 rows=$(sdwan_parse "$FILE")
 case "$what" in
 	"")
@@ -1026,18 +1201,18 @@ case "$what" in
 				color_text "red" "$(printf '%3d  %s (%s)' "$n" "$via" "$dev")" ; continue
 			fi
 			loaded=no ; ! cut -d'|' -f2- "$SDWAN_RUN" 2>/dev/null | grep -qxF "$name|$dev|$via|${check:-$SDWAN_CHECK}" || loaded=yes
-			state="" ; since="" ; ms="" ; used=no
+			state="" ; since="" ; ms="" ; jit="" ; loss="" ; used=no
 			if [ $loaded = yes ] ; then
-				IFS='|' read -r _ _ _ state since ms < <(awk -F'|' -v n="$name" -v d="$dev" '$2 == n && $3 == d' "$SDWAN_STATE" 2>/dev/null)
+				IFS='|' read -r _ _ _ state since ms jit loss < <(awk -F'|' -v n="$name" -v d="$dev" '$2 == n && $3 == d' "$SDWAN_STATE" 2>/dev/null)
 				[ "$dev" != "$active" ] || used=yes
 			fi
 			if [ "$JSON" = yes ] ; then
-				printf '%s{"n":%s,"name":"%s","dev":"%s","via":"%s","check":%s,"comment":%s,"loaded":%s,"state":"%s","since":%s,"ms":%s,"active":%s}' "$sep" "$n" "$name" "$dev" "$via" \
-					"$(json_words "$(tr ',' ' ' <<< "${check:-$SDWAN_CHECK}")")" "$(json_str "$comment")" "$(json_bool [ $loaded = yes ])" "${state:-unknown}" "${since:-null}" "${ms:-null}" "$(json_bool [ $used = yes ])" ; sep=,
+				printf '%s{"n":%s,"name":"%s","dev":"%s","via":"%s","check":%s,"comment":%s,"loaded":%s,"state":"%s","since":%s,"ms":%s,"jitter":%s,"loss":%s,"active":%s}' "$sep" "$n" "$name" "$dev" "$via" \
+					"$(json_words "$(tr ',' ' ' <<< "${check:-$SDWAN_CHECK}")")" "$(json_str "$comment")" "$(json_bool [ $loaded = yes ])" "${state:-unknown}" "${since:-null}" "${ms:-null}" "${jit:-null}" "${loss:-null}" "$(json_bool [ $used = yes ])" ; sep=,
 			else
 				case "$loaded:$state" in
 					no:*) text=${CTL_ROUTE_NEW:-da caricare con apply} ;;
-					yes:up) text="${CTL_SDWAN_UP:-funziona dal} $(date -d "@$since" '+%d/%m %H:%M')${ms:+, $ms ms}" ;;
+					yes:up) text="${CTL_SDWAN_UP:-funziona dal} $(date -d "@$since" '+%d/%m %H:%M')${ms:+, $ms ms, jitter $jit ms, ${CTL_SDWAN_LOST:-persi} $loss%}" ;;
 					yes:down) text="${CTL_SDWAN_DOWN:-NON RISPONDE dal} $(date -d "@$since" '+%d/%m %H:%M')" ;;
 					*) text=${CTL_SDWAN_WAIT:-controllo in corso} ;;
 				esac
@@ -1057,45 +1232,15 @@ case "$what" in
 		FILE=$(readlink -f "$DIRCONF/firewallo.conf") ; ips_conf SDWAN $what
 		done_ok "SD-WAN: $what. ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}" ; return 0 ;;
 	add|edit)
-		shift ; comment="" ; n=$(( $# - 1 ))
-		if [ "${!n}" = comment ] ; then comment=${!#} ; comment_ok "$comment" ; set -- "${@:1:$(( $# - 2 ))}" ; fi
-		[ $# -ge 2 ] && sdwan_words "$@" || fail 2 "${L_ERR:-the interface is missing}"
-		text="$(sdwan_text "$L_NAME" "$L_DEV" "$L_VIA" "$L_CHECK")${comment:+ # $comment}" ;;
+		sdwan_comment "${@:2}"
+		[ ${#WORDS[@]} -ge 2 ] && sdwan_words "${WORDS[@]}" || fail 2 "${L_ERR:-the interface is missing}"
+		text="$(sdwan_text "$L_NAME" "$L_DEV" "$L_VIA" "$L_CHECK")${COMMENT:+ # $COMMENT}" ;;
 esac
-#Il file in righe, con i numeri di quelle che sono linee
-mapfile -t all < "$FILE" ; i=0 ; n=""
-for row in "${!all[@]}" ; do
-	read -r name _ <<< "${all[$row]%%#*}"
-	[ "$name" != "" ] || continue
-	data+=("$row") ; i=$((i+1))
-	#Si può togliere anche una riga sbagliata, con il suo nome
-	[ "$name" != "$([ $what = add ] || [ $what = edit ] && echo "$L_NAME" || echo "$2")" ] || { [ "$n" != "" ] || { n=$row ; pos=$i ; } ; }
-done
-if [ $what = add ] ; then
-	[ "$n" = "" ] || fail 1 "there is already a line called $L_NAME: use sdwan edit"
-	all+=("$text")
-else
-	[ "$n" != "" ] || fail 1 "there is no line called '$([ $what = edit ] && echo "$L_NAME" || echo "$2")'"
-	case $what in
-		edit) all[$n]=$text ;;
-		del) text=${all[$n]} ; unset "all[$n]" ;;
-		move)
-			[[ "$3" =~ ^[1-8]$ ]] && [ "$3" -le ${#data[@]} ] || fail 2 "wrong position '$3'"
-			[ "$3" != "$pos" ] || fail 1 "$2 is already number $3"
-			text=${all[$n]} ; i=${data[$(( $3 - 1 ))]} ; unset "all[$n]"
-			if [ "$3" -lt "$pos" ] ; then all[$i]="$text"$'\n'"${all[$i]}" ; else all[$i]="${all[$i]}"$'\n'"$text" ; fi ;;
-	esac
-fi
-row=$(printf '%s\n' "${all[@]}")
-name=$(sdwan_parse <(echo "$row") | sed -nE 's/^[0-9]+\|errore\|([^|]*)\|.*$/\1/p' | head -1)
-[ $what = del ] || [ $what = move ] || [ "$name" = "" ] || fail 1 "$name"
-#Con una linea sola l'SD-WAN acceso non serve, ma non fa danni
-printf '%s\n' "$row" | replace_file lines text || fail 1 "cannot change $FILE"
+sdwan_change lines $what "$2" "$3" "$text"
 case $what in add) name=${CTL_SDWAN_ADDED:-Aggiunta la linea} ;; edit) name=${CTL_SDWAN_EDITED:-Cambiata la linea} ;; del) name=${CTL_SDWAN_DELETED:-Tolta la linea} ;; move) name="${CTL_SDWAN_MOVED:-Spostata la linea} $3:" ;; esac
-text="$name $text."
-sdwan_on || text="$text ${CTL_SDWAN_OFF:-SD-WAN spento, si accende con: firewallo-ctl sdwan failover.}"
-done_ok "$text ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
+sdwan_done "$name" "$CHANGED"
 }
+
 # ---------- sites ----------
 # Regole su siti e app: il formato e i controlli stanno in firewallo-sites, qui si scrive il file
 do_sites () {
@@ -1185,6 +1330,8 @@ case "$1" in
 	dpi) FILE="$DIRCONF/filter/dpi" ;;
 	routes) FILE="$ROUTE_FILE" ; KIND=text ;;
 	lines) FILE="$SDWAN_FILE" ; KIND=text ;;
+	profiles) FILE="$SDWAN_PROFILES" ; KIND=text ;;
+	rules) FILE="$SDWAN_RULES" ; KIND=text ;;
 	sites) FILE="$SITES_FILE" ; KIND=text ;;
 	interfaces) FILE="${FIREWALLO_ETC:-/etc}/network/interfaces" ; KIND=text ;;
 	sysctl) FILE="${FIREWALLO_ETC:-/etc}/sysctl.d/firewallo.conf" ; KIND=text ;;
@@ -1220,9 +1367,11 @@ if [ $KIND = bash ] ; then
 elif [ "$1" = routes ] ; then
 	err=$(route_parse "$tmp" | sed -nE 's/^[0-9]+\|errore\|([^|]*)\|(.*)$/\2: \1/p' | head -1)
 	[ "$err" = "" ] || fail 1 "wrong route $err"
-elif [ "$1" = lines ] ; then
-	err=$(sdwan_parse "$tmp" | sed -nE 's/^[0-9]+\|errore\|([^|]*)\|(.*)$/\2: \1/p' | head -1)
-	[ "$err" = "" ] || fail 1 "wrong line $err"
+elif [[ "$1" =~ ^(lines|profiles|rules)$ ]] ; then
+	set -- "$1" "$SDWAN_FILE" "$SDWAN_PROFILES" "$SDWAN_RULES"
+	case "$1" in lines) set -- "$1" "$tmp" "$3" "$4" ;; profiles) set -- "$1" "$2" "$tmp" "$4" ;; rules) set -- "$1" "$2" "$3" "$tmp" ;; esac
+	err=$(sdwan_errors "${@:2}" | head -1)
+	[ "$err" = "" ] || fail 1 "$err"
 elif [ "$1" = sites ] ; then
 	err=$("$SITES_TOOL" build --file "$tmp" --services "$DPI_SERVICES" --nft /dev/null --rules /dev/null 2>&1) && [ "$err" = "" ] || fail 1 "$(head -1 <<< "$err" | sed 's/^WRONG RULE SKIPPED: sites: /wrong rule: /')"
 elif [ "$1" = interfaces ] && command -v ifquery > /dev/null ; then
@@ -1407,7 +1556,7 @@ if ! out=$(FIREWALLO_APPLY=yes /usr/libexec/firewallo/firewallo.nft start 2>&1 9
 	timer_stop ; rollback_now
 	fail 1 "rules not loaded, the previous ones are still running: $(grep -E 'ERROR' <<< "$out" | plain)"
 fi
-skipped=$(sed -E 's/\x1b\[[0-9;]*m//g' <<< "$out" | grep -E '^(WRONG (RULE|ROUTE|LINE) SKIPPED|(ROUTE|LINE) NOT ACTIVE): ' | sed 's/^WRONG RULE SKIPPED: //')
+skipped=$(sed -E 's/\x1b\[[0-9;]*m//g' <<< "$out" | grep -E '^(WRONG (RULE|ROUTE|LINE|PROFILE) SKIPPED|(ROUTE|LINE) NOT ACTIVE): ' | sed 's/^WRONG RULE SKIPPED: //')
 if [ "$JSON" = yes ] ; then
 	while IFS= read -r row ; do
 		[ "$row" = "" ] || { json="$json$sep$(json_str "$row")" ; sep=, ; }

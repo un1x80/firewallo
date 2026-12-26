@@ -134,6 +134,8 @@ firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254   # static route, then ap
 firewallo-ctl sdwan add fiber ppp0                       # internet lines: the first is the main one
 firewallo-ctl sdwan add backup ens22 via 192.168.0.254
 firewallo-ctl sdwan failover                             # move the traffic when a line fails, then apply
+firewallo-ctl sdwan profile add voice jitter fiber,backup max-latency 150 max-jitter 30 max-loss 1
+firewallo-ctl sdwan rule add voice in lan udp 5060,10000:20000   # this traffic uses that profile
 firewallo-ctl conf set LANRANGE "10.0.0.0/24 10.1.0.0/24"
 firewallo-ctl apply      # load the rules: without a confirm within 60 seconds the previous ones come back
 firewallo-ctl confirm

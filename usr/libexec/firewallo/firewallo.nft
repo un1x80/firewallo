@@ -131,9 +131,9 @@ else
 		regola="${BASH_REMATCH[1]}inet${BASH_REMATCH[3]}"
 	done
 	#Un paese: una regola per IPv4 e una per IPv6, e i set con gli indirizzi (li riempie carica_regole)
-	if [[ "$regola" =~ $GEO_RE ]] && [[ "$regola" =~ rule[[:space:]]+(inet[[:space:]]+filter|ip[[:space:]]+nat)[[:space:]] ]] ; then
+	if [[ "$regola" =~ $GEO_RE ]] && [[ "$regola" =~ rule[[:space:]]+(inet[[:space:]]+filter|ip[[:space:]]+(nat|mangle))[[:space:]] ]] ; then
 		local nome tabella="inet filter" solo=""
-		[[ "${BASH_REMATCH[1]}" != ip* ]] || { tabella="ip nat" ; solo=4 ; }
+		[[ "${BASH_REMATCH[1]}" != ip* ]] || { tabella="ip ${BASH_REMATCH[2]}" ; solo=4 ; }
 		geo_on || { echo "GEOIP off, not loaded: $regola" ; return ; }
 		if ! geo_expand "$regola" $solo ; then echo "WRONG RULE SKIPPED: $regola"$'\n'"    Error: $GEO_ERR" >&2 ; return ; fi
 		for nome in $GEO_SETS ; do

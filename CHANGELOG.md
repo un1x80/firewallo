@@ -46,6 +46,10 @@ The release notes on GitHub are taken from here.
   line. If the main one stops answering (about 20 seconds, at once if the interface goes down) the new connections use the next one, and go
   back when it has been working for about 25 seconds. A connection stays on its line, and the answers leave from the line the
   request came in. The default route of the system is never changed. IPv4 only. Part of apply, confirm, save and of the versions.
+- **SD-WAN profiles and rules**: every line is measured (latency, jitter, packet loss, average of about 30 seconds). A profile says which
+  lines to use and how to choose: the first that works, the best latency, jitter or loss, or balancing with weights, with limits (SLA)
+  over which a line is not used. The rules send traffic to a profile or to a line, by zone, source, destination (also a country), port and
+  DSCP: `firewallo-ctl sdwan profile add`, `sdwan rule add`, and a wizard in the `sdwan` menu.
 - **Static routes**: `firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254`, then `apply`. They are part of apply, confirm, save and of
   the versions: without a confirm the previous routes come back. They return by themselves when an interface goes down and up.
   Routes of the system, DHCP and VPNs are never touched. Your script `route/firewallo.route` still runs at every start.

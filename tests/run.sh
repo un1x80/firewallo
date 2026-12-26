@@ -924,6 +924,103 @@ check "move: la riserva diventa la prima, i numeri interni restano" bash -c "gre
 check "riga sbagliata a mano: saltata e detta, le altre vanno" bash -c "grep -q 'WRONG LINE SKIPPED: storta l0' '$C/storta.json' && grep -q '\"error\":\"l0 is not in WANIF\"' '$C/storta_elenco.json'"
 check "write lines: scrive, e rifiuta una riga sbagliata" bash -c "[ \"\$(tail -3 '$C/no.rc' | tr -d '\n')\" = 211 ] && grep -q '\"ok\":true' '$C/write.json'"
 check "off: tutto come prima, servizio fermo, niente al boot" bash -c "cmp '$C/spento' '$C/fine' && [ \"\$(tr -d '\n' < '$C/fine.rc')\" = 11 ] && grep -qx 'A 10.1.0.2' '$C/fine.lan'"
+echo "== SD-WAN: profili e regole"
+prepare sdwan2; D=$W/sdwan2; mkdir -p "$D/run/firewallo" "$D/var/lib/firewallo/geo/4" "$D/var/lib/firewallo/geo/6"; cp -r "$C/bin" "$C/server.py" "$C/chiedi.py" "$D/"; sed -i "s|$C|$D|g" "$D"/bin/*
+for i in WANIF:"w0 w1" LANIF:l0 DMZIF:d0 VPNIF: LANRANGE:10.3.0.0/16; do set_conf sdwan2 ${i%%:*} "${i#*:}"; done; echo 'GEOIP="yes"' >> "$D/etc/firewallo/firewallo.conf"
+echo 9.9.9.0-9.9.9.255 > "$D/var/lib/firewallo/geo/4/US"; date +%Y-%m > "$D/var/lib/firewallo/geo/month"
+# ping finto: i tempi delle 5 risposte li dice il file m1 (fibra) o m2 (riserva), - è un pacchetto perso
+cat > "$D/bin/ping" <<A
+#!/bin/bash
+[ "\$1" != -h ] || { echo "  -m <mark>"; exit; }
+while [ \$# -gt 0 ]; do [ "\$1" != -m ] || m=\$(( \$2 >> 24 )); shift; done
+for t in \$(cat $D/m\$m); do [ \$t = - ] || echo "64 bytes from x: icmp_seq=1 ttl=60 time=\$t ms"; done
+A
+chmod +x "$D/bin/ping"
+cat > "$D/tanti.py" <<'P'
+# 60 indirizzi della LAN, una connessione ciascuno: quante escono da A e quante da B
+import socket, collections, concurrent.futures as f
+def uno(i):
+    try:
+        s = socket.socket(); s.settimeout(2); s.bind(("10.3.1.%d" % i, 0)); s.connect(("4.4.4.4", 80)); s.sendall(b"x"); return s.recv(50).decode()[0]
+    except OSError: return "-"
+c = collections.Counter(f.ThreadPoolExecutor(10).map(uno, range(1, 61))); print(c["A"], c["B"], c["-"])
+P
+{ sed '/^start; sleep .3; stato spento/,$d' "$C/prova.sh"; cat <<'A'; } > "$D/prova.sh"
+dentro $AA python3 -I server.py A 81 & dentro $BB python3 -I server.py B 81 &
+sed -i 's/^TCPPORT=.*/TCPPORT="80 81"/' etc/firewallo/filter/lan2wan; R=etc/firewallo/route/rules; P=etc/firewallo/route/profiles
+dentro $L sh -c 'ip addr add 10.3.0.3/32 dev e; ip addr add 10.3.0.4/32 dev e; for i in $(seq 60); do ip addr add 10.3.1.$i/32 dev e; done'; ip route add 10.3.1.0/24 dev l0
+da() { dentro $L python3 -I chiedi.py 9.9.9.9 $1 10.3.0.$2 | cut -c1; } # porta ultimo-numero: A, B o n
+usa() { local i u; for i in {1..40}; do u=$(ctl --json sdwan profile | python3 -I -c 'import json,sys; print(" ".join(p["name"]+"="+"+".join(p["using"]) for p in json.load(sys.stdin)["profiles"]))'); [ "$u" = "$1" ] && return; sleep .2; done; echo "mai: $1, ma: $u" >> attese; }
+misura() { local i u; for i in {1..60}; do u=$(ctl --json sdwan | python3 -I -c 'import json,sys; print(" ".join("%g/%g" % (l["jitter"], l["loss"]) for l in json.load(sys.stdin)["lines"]))'); [ "$u" = "$1" ] && return; sleep .2; done; echo "mai misura $1, ma: $u" >> attese; }
+m() { echo "$1" > m1; echo "$2" > m2; }
+m "10 10 10 10 10" "20 40 20 40 20"
+no sdwan rule add fibra; ctl sdwan add fibra w0 > /dev/null; ctl sdwan add riserva w1 via 10.2.0.1 > /dev/null; ctl sdwan failover > /dev/null; ctl apply > /dev/null; ctl confirm > /dev/null; stato senza; cp $P p0; cp $R r0
+no sdwan profile add voce boh fibra; no sdwan profile add voce jitter fibra,altra; no sdwan profile add fibra jitter fibra; no sdwan profile add voce jitter fibra:2; no sdwan profile add voce balance fibra:0; no sdwan profile add voce jitter fibra max-jitter; no sdwan profile add voce loss fibra max-loss 101; no sdwan profile add 'v;id' loss fibra; no sdwan profile del voce
+no sdwan rule add boh; no sdwan rule add fibra in wan; no sdwan rule add fibra in w1; no sdwan rule add fibra from fd00::1; no sdwan rule add fibra tcp 70000; no sdwan rule add fibra tcp 80 udp 80; no sdwan rule add fibra dscp 64; no sdwan rule add fibra pippo; no sdwan rule del 1; no sdwan rule add fibra from 10.0.0.0/8 to geo:ZZ; no sdwan rule add fibra to '1.1.1.1;id'
+cmp $P p0 && cmp $R r0 && echo si > intatti
+ctl --json sdwan profile add voce jitter fibra,riserva max-latency 150 max-jitter 60 comment "telefoni" > padd.json; ctl sdwan profile add prima first fibra,riserva max-loss 10 > /dev/null; ctl sdwan profile add web balance fibra:3,riserva:1 > /dev/null
+ctl --json sdwan rule add voce in lan tcp 81 comment "chiamate" > radd.json; ctl sdwan rule add riserva from 10.3.0.3 only > /dev/null; ctl sdwan rule add prima from 10.3.0.4,10.3.0.5 > /dev/null; ctl sdwan rule add web in l0 to 4.4.4.4 > /dev/null; ctl sdwan rule add riserva to geo:US tcp 443 dscp 46 > /dev/null
+no sdwan profile add web first fibra; no sdwan del fibra; no sdwan profile del voce; no sdwan rule del 9; no sdwan rule move 1 9
+ctl --json apply > apply.json; usa "voce=fibra prima=fibra web=fibra+riserva"; echo "$(da 81 2)$(da 80 2)$(da 80 3)$(da 80 4)" > t1
+dentro $L python3 -I tanti.py > bilancio; ctl --json sdwan > linee.json; ctl --json sdwan rule > regole.json; ctl --json sdwan profile > profili.json; ctl sdwan rule > regole.txt; ctl rollback > /dev/null; sleep .5; stato tornato
+ctl apply > /dev/null; ctl confirm > /dev/null; ctl save > /dev/null 2>&1; ctl --json status > salvata.json
+# la fibra ha più jitter della riserva: cambia solo chi usa il profilo voce
+m "10 60 10 60 10" "20 40 20 40 20"; usa "voce=riserva prima=fibra web=fibra+riserva"; echo "$(da 81 2)$(da 80 2)$(da 80 3)$(da 80 4)" > t2
+# quasi uguali: non si cambia per così poco; poi la fibra è molto meglio
+m "10 29 10 29 10" "20 40 20 40 20"; misura "19/0 20/0"; ctl --json sdwan > quasi.json; usa "voce=riserva prima=fibra web=fibra+riserva"; m "10 10 10 10 10" "20 40 20 40 20"; usa "voce=fibra prima=fibra web=fibra+riserva"
+# latenza oltre il limite sulla fibra: va bene il jitter ma non la latenza
+m "200 200 200 200 200" "20 40 20 40 20"; usa "voce=riserva prima=fibra web=fibra+riserva"
+# fuori dai limiti tutte e due: si usa la migliore, e status lo dice
+m "10 90 10 90 10" "20 90 20 90 20"; usa "voce=riserva prima=fibra web=fibra+riserva"; misura "80/0 70/0"; ctl --json status > fuori.json
+# pacchetti persi: chi ha il limite sulle perdite cambia, la linea è ancora su e gli altri restano
+m "10 - 10 - 10" "20 20 20 20 20"; misura "0/40 0/0"; usa "voce=riserva prima=riserva web=fibra+riserva"; echo "$(da 80 2)$(da 80 4)" > t3; ctl --json sdwan > perde.json
+# riserva giù: con "only" si rifiuta, gli altri vanno sulla fibra
+m "10 10 10 10 10" "- - - - -"; usa "voce=fibra prima=fibra web=fibra"; echo "$(da 81 2)$(da 80 2)$(da 80 3)$(da 80 4)" > t4; ip -4 route show table all | grep '^unreachable default' > rifiuta; dentro $L python3 -I tanti.py > bilancio2
+m "10 10 10 10 10" "20 20 20 20 20"; usa "voce=fibra prima=fibra web=fibra+riserva"; da 80 3 > t5
+# un paese, davanti a tutte le altre; poi tolta
+ctl sdwan rule edit 5 riserva to geo:US > /dev/null; ctl --json sdwan rule move 5 1 > sposta.json; cat $R > spostate; ctl apply > /dev/null; ctl confirm > /dev/null; sleep .6; echo "$(da 81 2)$(da 80 2)" > t6; nft -t list table ip mangle > paese; ctl geo off > /dev/null; start; ctl geo on > /dev/null; da 80 2 > t7; ctl sdwan rule del 1 > /dev/null; ctl --json sdwan rule > tolta.json
+# riavvio della macchina
+kill $(cat pid); sleep .3; for i in $(ip -4 rule show | sed -nE 's/^(71..):.*/\1/p'); do ip -4 rule del pref $i; ip -4 route flush table $i 2>/dev/null; done
+nft flush ruleset; rm -rf run/firewallo; mkdir -p run; bash usr/libexec/firewallo/firewallo-boot; systemctl start --no-block firewallo-sdwan.service; aspetta "fibra=up* riserva=up"; sleep .5; echo "$(da 81 2)$(da 80 2)$(da 80 3)$(da 80 4)" > t8
+# riga sbagliata a mano, write, wizard
+echo 'fantasma in lan' >> $R; ctl --json apply > storta.json; ctl --json sdwan rule > storta_elenco.json; ctl rollback > /dev/null; ctl sdwan rule del 5 > /dev/null
+no write rules $(md5sum < $R | cut -d' ' -f1) $(echo 'boh in lan' | base64 -w0); no write lines $(md5sum < $F | cut -d' ' -f1) $(echo 'fibra w0' | base64 -w0); ctl --json write rules $(md5sum < $R | cut -d' ' -f1) $(echo 'voce udp 5060' | base64 -w0) > write.json
+printf '#!/bin/bash\nexec %s/usr/sbin/firewallo-ctl "$@"\n' "$PWD" > bin/firewallo-ctl; chmod +x bin/firewallo-ctl; G="bash usr/share/firewallo/bin/wiz/magic_sdwan.sh"
+$G profile <<< $'video\n3\n\n150\n30\n\nriunioni\n' > wiz.out 2>&1; $G rule <<< $'4\n2\n10.3.0.0/24\n2\nUS\n3\n2\n\n' >> wiz.out 2>&1; cat $P $R | grep -v '^#' > wiz
+ctl sdwan off > /dev/null; start; sleep .8; { ip -4 rule show; ip -4 route show table all | grep '^default\|^unreach'; nft list ruleset | grep -i sdwan; } > fine
+kill $(jobs -p) $(cat pid) 2> /dev/null
+A
+( cd "$D" && OLDF=$REPO/etc/firewallo/route/lines timeout -k 3 100 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$D/out" 2>&1
+C=$D
+check "profili: ogni attesa è arrivata allo stato giusto" test ! -e "$C/attese"
+[ ! -e "$C/attese" ] || cat "$C/attese"
+check "profili e regole sbagliati: rifiutati, file intatti" bash -c "[ \"\$(head -21 '$C/no.rc' | tr -d '\n')\" = 222222222122222222112 ] && [ -s '$C/intatti' ]"
+check "nome già usato, linea o profilo che servono ancora: rifiutati" bash -c "[ \"\$(sed -n 22,26p '$C/no.rc' | tr -d '\n')\" = 11112 ]"
+check "apply: niente saltato" json apply.json 'd["ok"] and d["skipped"]==[]'
+e "voce sulla fibra, chi ha la sua linea sulla riserva, il resto sulla principale" t1 AABA
+check "bilanciamento 3 a 1: tutte rispondono, di più sulla fibra" python3 -I -c 'import sys; a,b,n=map(int,open(sys.argv[1]).read().split()); sys.exit(not (n==0 and b>=5 and a>b+10))' "$C/bilancio"
+check "misure: latenza, jitter e perdite di ogni linea" json linee.json '[(l["ms"],l["jitter"],l["loss"]) for l in d["lines"]]==[(10,0,0),(28,20,0)]'
+check "regole: campi, linea in uso e connessioni contate" json regole.json '[(r["target"],r["using"],r["only"],r["loaded"]) for r in d["rules"]]==[("voce",["fibra"],False,True),("riserva",["riserva"],True,True),("prima",["fibra"],False,True),("web",["fibra","riserva"],False,True),("riserva",["riserva"],False,True)] and [r["connections"] for r in d["rules"]]==[1,1,1,60,0] and d["rules"][4]["to"]=="geo:US" and d["rules"][4]["dscp"]==46 and d["rules"][0]["comment"]=="chiamate"'
+check "profili: limiti, pesi e linee in uso" json profili.json '[(p["how"],p["max_latency"],p["max_jitter"],p["max_loss"]) for p in d["profiles"]]==[("jitter",150,60,None),("first",None,None,10),("balance",None,None,None)] and [l["weight"] for l in d["profiles"][2]["lines"]]==[3,1] and all(p["loaded"] for p in d["profiles"])'
+check "rollback: tolti profili e regole" cmp "$C/senza" "$C/tornato"
+check "salvate: status non vede differenze" bash -c "grep -q '\"saved\":true' '$C/salvata.json'"
+e "jitter peggiore sulla fibra: cambia solo la voce" t2 BABA
+check "jitter quasi uguale, anche un po' migliore: non si cambia" json quasi.json '19<=d["lines"][0]["jitter"]<=20'
+check "tutte fuori dai limiti: status lo dice" json fuori.json 'any(m["level"]=="warning" and "voce" in m["text"] and "prima" not in m["text"] for m in d["messages"])'
+e "pacchetti persi oltre il limite: cambia solo chi ha quel limite" t3 AB
+check "pacchetti persi: la linea resta su" json perde.json 'd["lines"][0]["state"]=="up" and d["lines"][0]["active"] and d["lines"][0]["loss"]==40'
+e "riserva giù: con only si rifiuta, gli altri sulla fibra" t4 AAnA
+check "riserva giù: rotta di rifiuto, bilanciamento tutto sulla fibra" bash -c "[ \$(wc -l < '$C/rifiuta') = 1 ] && grep -qx '60 0 0' '$C/bilancio2'"
+e "riserva tornata: anche only funziona di nuovo" t5 B
+e "un paese come destinazione, davanti alle altre" t6 BB
+check "move: la regola è la prima, i commenti del file restano" bash -c "[ \"\$(grep -v '^#' '$C/spostate' | head -1)\" = 'riserva to geo:US' ] && [ \$(grep -c '^#' '$C/spostate') = \$(grep -c '^#' '$REPO/etc/firewallo/route/rules') ] && grep -q 'set geo4_US' '$C/paese'"
+e "GeoIP spento: quella regola non vale" t7 A
+check "del: restano le altre, da caricare quelle con un altro numero" json tolta.json '[r["target"] for r in d["rules"]]==["voce","riserva","prima","web"]'
+e "avvio della macchina: profili e regole salvati" t8 AABA
+check "riga sbagliata a mano: saltata e detta" bash -c "grep -q 'fantasma in lan: there is no profile' '$C/storta.json' && grep -q '\"error\":\"there is no profile or line called' '$C/storta_elenco.json'"
+check "write: rifiuta una regola sbagliata e una linea tolta ma usata" bash -c "[ \"\$(tail -2 '$C/no.rc' | tr -d '\n')\" = 11 ] && grep -q '\"ok\":true' '$C/write.json'"
+check "wizard: profilo con i limiti e regola con il paese" bash -c "grep -qx 'video jitter fibra,riserva max-latency 150 max-jitter 30 # riunioni' '$C/wiz' && grep -qx 'video in lan from 10.3.0.0/24 to geo:US udp 5060,10000:20000 only' '$C/wiz'"
+check "off: niente resta" bash -c "! grep -qE '^71|unreachable|sdwan|SDWAN' '$C/fine'"
 fi
 
 # ---------- Paesi ----------

@@ -220,11 +220,28 @@ the first line is the main one, the others are used in their order
 .TP
 .BR "sdwan failover" " | " "sdwan off"
 use the first line that works, or only the default route of the system (off by default). They need apply, like all the changes above
+.TP
+.BR "sdwan profile add" " | " edit " \fIname\fR " first | latency | jitter | loss | balance " \fIline\fR,\fIline\fR [" max-latency " \fIms\fR] [" max-jitter " \fIms\fR] [" max-loss " \fI%\fR]"
+which lines to use and how to choose: the first that works, the best one, or all of them (with weights: fiber:3,backup:1). The lines over
+the limits are not used, unless all of them are. Balancing keeps the same source and destination addresses on the same line
+.TP
+.BR "sdwan rule add" " \fIprofile or line\fR [" in " \fIzone or interface\fR] [" from " \fIaddress\fR] [" to " \fIaddress\fR] [" tcp | udp | icmp " [\fIport\fR]] [" dscp " \fIn\fR] [" only ]
+which traffic uses it; the first rule that matches wins, the rest uses the lines in their order. Addresses can be a list, geo:IT, or !10.0.0.0/8.
+With only the traffic is refused when those lines do not work. Not for the traffic of the firewall itself
+.TP
+.BR "sdwan rule edit" " \fIn\fR ..., " "sdwan rule del" " \fIn\fR, " "sdwan rule move" " \fIn new\fR, " "sdwan profile del" " \fIname\fR"
+.TP
+.BR "sdwan rule" ", " "sdwan profile"
+the lists, with the lines in use and the connections of each rule since the last apply
+.PP
+Latency, jitter (how much the time changes from an answer to the next) and loss are the average of about 30 seconds of pings, and are not
+those of the programs. A profile leaves the best line only for one at least 20% better. A rule decides when a connection starts:
+those already open stay where they are until they end or the line fails.
 .PP
 A line is down after 3 checks without an answer, about 20 seconds, or at once if its interface goes down; it is used again
 after 5 good ones. Connections stay on their line; when it fails they are closed, and the programs open them again on the other one.
 The answers to connections from the internet leave from the line they came in. Networks with their own route (LAN, VPN, static routes) are
-not touched. Only IPv4. It needs conntrack and iputils-ping. The lines are in /etc/firewallo/route/lines, the changes in
+not touched. Only IPv4. It needs conntrack and iputils-ping. The lines are in /etc/firewallo/route/lines, with profiles and rules beside it, the changes in
 journalctl -u firewallo-sdwan. The NAT is separate: LANRANGE already has it on every WAN interface, for other networks add it with nat masquerade
 .SS Flood limits
 Limits for the traffic that comes from the WAN, off until they are set. They also count pings and connections already open,

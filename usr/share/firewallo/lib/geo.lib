@@ -11,7 +11,7 @@ GEO_RE='(^|[[:space:]])geo[[:space:]]+(saddr|daddr)[[:space:]]+(!=[[:space:]]*)?
 
 #Si accendono con GEOIP="yes" in firewallo.conf (firewallo-ctl geo on). Da spente le regole restano nei file e non si caricano
 geo_on () { [ "$GEOIP" = yes ] ; }
-geo_rules_count () { cat "$DIRCONF"/filter/*2* "$DIRCONF/nat/firewallo.nat" 2>/dev/null | grep -cE '^[^#]*[" ]geo +(saddr|daddr) ' ; }
+geo_rules_count () { cat "$DIRCONF"/filter/*2* "$DIRCONF/nat/firewallo.nat" <(grep -v "^ *#" "$DIRCONF/route/rules" 2>/dev/null | sed -E "s/ (from|to) geo:/ geo saddr /") 2>/dev/null | grep -cE '^[^#]*[" ]geo +(saddr|daddr) ' ; }
 
 geo_known () { [[ "$1" =~ ^[A-Z]{2}$ ]] && { [ -s "$GEO_DIR/4/$1" ] || [ -s "$GEO_DIR/6/$1" ] ; } ; }
 

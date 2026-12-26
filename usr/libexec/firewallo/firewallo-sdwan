@@ -1,6 +1,7 @@
 #!/bin/bash
 # firewallo-sdwan.service: controlla le linee internet dell'SD-WAN e sposta il traffico su quella che funziona.
-# Un ping per ogni indirizzo di controllo, ogni 5 secondi, fatto uscire dalla linea: basta una risposta. Una linea è giù dopo 3 giri senza
+# Ogni 5 secondi 5 ping per ogni indirizzo di controllo, fatti uscire dalla linea: basta una risposta. Danno anche latenza, jitter e
+# pacchetti persi, in media sugli ultimi 6 giri: con questi si scelgono le linee dei profili. Una linea è giù dopo 3 giri senza
 # risposta, circa 20 secondi (subito se l'interfaccia cade) e torna su dopo 5 giri buoni di fila, per non andare avanti e indietro.
 DIRCONF="/etc/firewallo"
 source "$DIRCONF/firewallo.conf"
@@ -10,23 +11,30 @@ mkdir -p -m 700 "$APPLY_DIR"
 [ -e "$SDWAN_RUN" ] || cp "$SDWAN_SAVED" "$SDWAN_RUN" 2>/dev/null || : > "$SDWAN_RUN"
 TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT
-declare -A state since ko ok
+declare -A state since ko ok hist
 # Dopo un riavvio del servizio si riparte da com'erano
 while IFS='|' read -r id name dev s t _ ; do [ "$id" = "" ] || { state["$id|$dev"]=$s ; since["$id|$dev"]=$t ; } ; done < <(cat "$SDWAN_STATE" 2>/dev/null)
 
-check () { # id interfaccia gateway controlli: ms della risposta più veloce in $TMP/id
+check () { # id interfaccia gateway controlli -> $TMP/id: risposte, latenza e jitter dell'indirizzo che risponde meglio
 local c
 if [ "$(sdwan_default "$2" "$3")" = "" ] ; then echo no-link > "$TMP/$1" ; return ; fi
 for c in ${4//,/ } ; do
-	ping -n -c 1 -W "$WAIT" -m $(( $1 << 24 )) "$c" 2>/dev/null | sed -nE 's/.* time=([0-9.]+) ms.*/\1/p' &
+	#Il jitter è quanto cambia in media il tempo da una risposta all'altra
+	ping -n -c 5 -i 0.2 -W "$WAIT" -m $(( $1 << 24 )) "$c" 2>/dev/null | awk '
+		sub(/.* time=/, "") { t = $1 + 0 ; if (n++) j += (t > last ? t - last : last - t) ; s += t ; last = t }
+		END { if (n) printf "%d %.3f %.3f\n", n, s / n, (n > 1 ? j / (n - 1) : 0) }' &
 done > "$TMP/$1.new"
 wait
-sort -n "$TMP/$1.new" | head -1 > "$TMP/$1"
+sort -k1,1nr -k2,2n "$TMP/$1.new" | head -1 > "$TMP/$1"
+}
+misure () { # chiave risposta -> "latenza|jitter|persi" degli ultimi 6 giri
+hist[$1]=$(tail -n 6 <<< "${hist[$1]}${hist[$1]:+$'\n'}${2:-0 0 0}")
+awk '{ n += $1 ; l += $1 * $2 ; j += $1 * $3 ; r++ } END { if (n) printf "%.1f|%.1f|%.1f", l / n, j / n, 100 - 100 * n / (5 * r) ; else print "||100" }' <<< "${hist[$1]}"
 }
 giro () {
-local id name dev via check k r s reason now pids=""
+local id name dev via check k r s reason now m pids=""
 now=$(date +%s)
-while IFS='|' read -r id name dev via check ; do check "$id" "$dev" "$via" "$check" & pids="$pids $!" ; done < "$SDWAN_RUN"
+while IFS='|' read -r id name dev via check ; do check "$id" "$dev" "$via" "$check" & pids="$pids $!" ; done < <(sdwan_lines)
 wait $pids
 while IFS='|' read -r id name dev via check ; do
 	k="$id|$dev" ; r=$(cat "$TMP/$id" 2>/dev/null) ; s=${state[$k]} ; reason=""
@@ -40,11 +48,11 @@ while IFS='|' read -r id name dev via check ; do
 	if [ "$reason" != "" ] ; then
 		state[$k]=down ; since[$k]=$now ; caduta="$caduta $id" ; echo "line $name ($dev): down, $reason"
 	fi
-	[ "$r" != no-link ] || r=""
-	echo "$id|$name|$dev|${state[$k]}|${since[$k]}|$r"
-done < "$SDWAN_RUN" > "$TMP/state"
+	if [ "$r" = no-link ] ; then hist[$k]="" ; m="||" ; else misure "$k" "$r" > "$TMP/m" ; m=$(cat "$TMP/m") ; fi
+	echo "$id|$name|$dev|${state[$k]}|${since[$k]}|$m"
+done < <(sdwan_lines) > "$TMP/state"
 }
-last="" ; errors=""
+last="" ; errors="" ; choice=""
 while [ -s "$SDWAN_RUN" ] ; do
 	[ -e "$TMP/go" ] || { sdwan_sync 2>/dev/null ; touch "$TMP/go" ; } #senza tabelle i primi ping non uscirebbero
 	caduta="" ; giro
@@ -56,10 +64,13 @@ while [ -s "$SDWAN_RUN" ] ; do
 	for id in $caduta ; do sdwan_kill "$id" ; done
 	active=$(sdwan_active)
 	[ "$active" = "$last" ] || { echo "traffic on ${active:-no line}" ; last=$active ; }
+	# I profili che cambiano linea, con i nomi al posto dei numeri
+	now=$(awk -F'|' 'FILENAME == ARGV[1] { c["@" $1] = $2 ; next } /^[0-9]/ { nome[$1] = $2 } /^@/ && !seen[$2]++ { n = split(c[$1], a, ",") ; s = "" ; for (i = 1 ; i <= n ; i++) { sub(/:.*/, "", a[i]) ; s = s (s == "" ? "" : ", ") (a[i] in nome ? nome[a[i]] : "no line") } ; print "profile " $2 ": " s }' <(cat "$SDWAN_CHOICE" 2>/dev/null) "$SDWAN_RUN")
+	[ "$now" = "$choice" ] || { grep -vxF -- "$choice" <<< "$now" ; choice=$now ; }
 	read -r -t "$EVERY" _ ; rc=$?
 	#0: un'interfaccia è cambiata, più di 128: è passato il tempo, altro: ip monitor è finito
 	[ $rc = 0 ] || [ $rc -gt 128 ] || exit 1
 	while read -r -t 0.3 _ ; do : ; done
 done < <(exec ip monitor link address)
 sdwan_sync
-rm -f "$SDWAN_STATE"
+rm -f "$SDWAN_STATE" "$SDWAN_CHOICE"

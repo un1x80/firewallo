@@ -4,18 +4,26 @@
 #copia in $SDWAN_SAVED per l'avvio. firewallo-sdwan.service controlla le linee e scrive in $SDWAN_STATE come stanno.
 #Ogni linea ha un numero (id) e una tabella di rotte, 7100+id; la tabella 7100 è la linea in uso. La rotta di default del sistema (PPP,
 #DHCP) non si tocca mai: togliendo le nostre "ip rule" torna tutto come prima.
+#I profili ($SDWAN_PROFILES) dicono quali linee usare e come sceglierle, le regole ($SDWAN_RULES) quale traffico va su quale profilo.
+#In $SDWAN_RUN: "id|nome|..." una linea, "@id|nome|..." un profilo, "*numero|testo" una regola. Ogni profilo ha la tabella 7120+id, e
+#la prima regola che corrisponde gli manda la connessione con il meta mark (bit 20-23), che vale solo per il primo pacchetto.
 #Una connessione resta sulla linea da cui è partita o arrivata: l'id sta nel ct mark (bit 24-27; DPI e IPS usano il 30 e il 29).
 SDWAN_FILE="$DIRCONF/route/lines"
 SDWAN_RUN="/run/firewallo/sdwan"
-SDWAN_STATE="/run/firewallo/sdwan.state" #id|nome|interfaccia|up o down|da quando|ms
+SDWAN_PROFILES="$DIRCONF/route/profiles"
+SDWAN_RULES="$DIRCONF/route/rules"
+SDWAN_STATE="/run/firewallo/sdwan.state" #id|nome|interfaccia|up o down|da quando|latenza ms|jitter ms|persi %
+SDWAN_CHOICE="/run/firewallo/sdwan.choice" #id del profilo|linee in uso, con il peso|linee fuori dai limiti
 SDWAN_SAVED="/var/lib/firewallo/sdwan"
 SDWAN_PREV="$APPLY_DIR/previous.sdwan"
 SDWAN_SERVICE="firewallo-sdwan.service"
 SDWAN_TABLE=7100
 SDWAN_MASK=0x0f000000
+SDWAN_PMASK=0x00f00000
 SDWAN_CHECK="1.1.1.1,8.8.8.8"
 
 sdwan_on () { [ "$SDWAN" = failover ] ; }
+sdwan_lines () { grep "^[0-9]" "$SDWAN_RUN" 2>/dev/null ; }
 sdwan_mark () { printf '0x%08x' $(( $1 << 24 )) ; }
 
 #Linea scritta a parole -> L_NAME L_DEV L_VIA L_CHECK, oppure L_ERR
@@ -59,6 +67,155 @@ while IFS= read -r line || [ "$line" != "" ] ; do
 done < <(cat "$1" 2>/dev/null)
 }
 
+#Nomi delle linee e dei profili scritti nei file -> LINE_NAMES PROFILE_NAMES
+sdwan_names () {
+LINE_NAMES=" $(sdwan_parse "${1:-$SDWAN_FILE}" | awk -F'|' '$2 != "errore" {printf "%s ", $2}')"
+PROFILE_NAMES=" $(awk '{sub(/#.*/, "")} NF {printf "%s ", $1}' "${2:-$SDWAN_PROFILES}" 2>/dev/null)"
+}
+#Profilo scritto a parole -> P_NAME P_HOW P_LINES P_LAT P_JIT P_LOSS, oppure P_ERR
+sdwan_profile_words () {
+local l w seen=" "
+P_ERR="" ; P_NAME=$1 ; P_HOW=$2 ; P_LINES="" ; P_LAT="" ; P_JIT="" ; P_LOSS=""
+[[ "$1" =~ ^[a-zA-Z][a-zA-Z0-9_-]{0,14}$ ]] || { P_ERR="wrong name '$1' (letters, digits, _ and -)" ; return 1 ; }
+[[ "$LINE_NAMES" != *" $1 "* ]] || { P_ERR="$1 is the name of a line" ; return 1 ; }
+[[ "$2" =~ ^(first|latency|jitter|loss|balance)$ ]] || { P_ERR="wrong choice '$2' (first, latency, jitter, loss or balance)" ; return 1 ; }
+[[ "$3" =~ ^[a-zA-Z][a-zA-Z0-9_-]*(:[0-9]+)?(,[a-zA-Z][a-zA-Z0-9_-]*(:[0-9]+)?)*$ ]] || { P_ERR="wrong lines '$3' (e.g. fiber,backup)" ; return 1 ; }
+for l in ${3//,/ } ; do
+	w=${l#"${l%%:*}"} ; w=${w#:} ; l=${l%%:*}
+	[[ "$LINE_NAMES" == *" $l "* ]] || { P_ERR="there is no line called $l" ; return 1 ; }
+	[[ "$seen" != *" $l "* ]] || { P_ERR="$l is written twice" ; return 1 ; }
+	[ "$w" = "" ] || [ "$2" = balance ] || { P_ERR="a weight ($l:$w) is only for balance" ; return 1 ; }
+	[ "$w" = "" ] || { [[ "$w" =~ ^[1-9][0-9]?$|^100$ ]] ; } || { P_ERR="wrong weight '$w' (1-100)" ; return 1 ; }
+	seen="$seen$l "
+done
+P_LINES=$3 ; shift 3
+while [ $# -gt 0 ] ; do
+	[[ "$2" =~ ^[0-9]{1,4}$ ]] || { P_ERR="$([ $# = 1 ] && echo "missing value after '$1'" || echo "wrong number '$2'")" ; return 1 ; }
+	case "$1" in
+		max-latency) P_LAT=$((10#$2)) ;;
+		max-jitter) P_JIT=$((10#$2)) ;;
+		max-loss) P_LOSS=$((10#$2)) ; [ $P_LOSS -le 100 ] || { P_ERR="wrong number '$2'" ; return 1 ; } ;;
+		*) P_ERR="unexpected word '$1'" ; return 1 ;;
+	esac
+	shift 2
+done
+return 0
+}
+sdwan_profile_text () { echo "$P_NAME $P_HOW $P_LINES${P_LAT:+ max-latency $P_LAT}${P_JIT:+ max-jitter $P_JIT}${P_LOSS:+ max-loss $P_LOSS}" ; }
+
+#Regola scritta a parole -> M_TARGET M_ONLY M_IN M_FROM M_TO M_PROTO M_PORTS M_DSCP M_MATCH (per nft), oppure M_ERR
+sdwan_addr () { # saddr|daddr valore -> A
+local FAM a list="" no="" v=$2
+if [[ "$v" =~ ^geo:(!?)([A-Za-z]{2}(,[A-Za-z]{2}){0,19})$ ]] ; then
+	A="geo $1 ${BASH_REMATCH[1]:+!= }${BASH_REMATCH[2]^^}" ; return 0
+fi
+[[ "$v" != '!'* ]] || { no="!= " ; v=${v#!} ; }
+[[ "$v" =~ ^[0-9./]+(,[0-9./]+)*$ ]] || return 1
+for a in ${v//,/ } ; do addr_ok "$a" && [ $FAM = ip ] || return 1 ; list="$list${list:+, }$a" ; done
+A="ip $1 $no{ $list }"
+}
+sdwan_rule_words () {
+local A p a b ports="" ifs
+M_ERR="" ; M_TARGET=$1 ; M_ONLY="" ; M_IN="" ; M_FROM="" ; M_TO="" ; M_PROTO="" ; M_PORTS="" ; M_DSCP="" ; M_MATCH=""
+[[ "$LINE_NAMES$PROFILE_NAMES" == *" $1 "* ]] && [ "$1" != "" ] || { M_ERR="there is no profile or line called '$1'" ; return 1 ; }
+shift
+while [ $# -gt 0 ] ; do
+	case "$1" in in|from|to|dscp) [ $# -ge 2 ] || { M_ERR="missing value after '$1'" ; return 1 ; } ;; esac
+	case "$1" in
+		in) M_IN=$2
+			case "$2" in
+				lan|dmz|vpns) ifs=$(ips_if $2) ; [ "$ifs" != "" ] || { M_ERR="there are no interfaces in $2" ; return 1 ; } ;;
+				wan|fw) M_ERR="in is where the traffic comes from: lan, dmz, vpns or an interface" ; return 1 ;;
+				*) [[ "$2" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,14}$ ]] || { M_ERR="wrong interface '$2'" ; return 1 ; }
+					[[ " ${WANIF[*]} " != *" $2 "* ]] || { M_ERR="$2 is in WANIF: in is where the traffic comes from" ; return 1 ; } ; ifs="\"$2\"" ;;
+			esac
+			M_MATCH="iifname { $ifs } $M_MATCH" ; shift 2 ;;
+		from) sdwan_addr saddr "$2" || { M_ERR="wrong address '$2'" ; return 1 ; } ; M_FROM=$2 ; M_MATCH="$M_MATCH$A " ; shift 2 ;;
+		to) sdwan_addr daddr "$2" || { M_ERR="wrong address '$2'" ; return 1 ; } ; M_TO=$2 ; M_MATCH="$M_MATCH$A " ; shift 2 ;;
+		dscp) [[ "$2" =~ ^[0-9]{1,2}$ ]] && [ $((10#$2)) -le 63 ] || { M_ERR="wrong dscp '$2' (0-63, 46 is voice)" ; return 1 ; }
+			M_DSCP=$((10#$2)) ; M_MATCH="${M_MATCH}ip dscp $M_DSCP " ; shift 2 ;;
+		tcp|udp|icmp) [ "$M_PROTO" = "" ] || { M_ERR="only one protocol for each rule" ; return 1 ; }
+			M_PROTO=$1 ; shift
+			if [ $M_PROTO != icmp ] && [[ "$1" =~ ^[0-9] ]] ; then
+				[[ "$1" =~ ^[0-9]{1,5}([-:][0-9]{1,5})?(,[0-9]{1,5}([-:][0-9]{1,5})?)*$ ]] || { M_ERR="wrong port '$1'" ; return 1 ; }
+				for p in ${1//,/ } ; do
+					a=$((10#${p%%[-:]*})) ; b=$((10#${p##*[-:]}))
+					[ $a -ge 1 ] && [ $b -le 65535 ] && [ $a -le $b ] || { M_ERR="wrong port '$p'" ; return 1 ; }
+					[ $a = $b ] || a="$a-$b" ; ports="$ports${ports:+, }$a"
+				done
+				M_PORTS=$1 ; M_MATCH="$M_MATCH$M_PROTO dport { $ports } " ; shift
+			else M_MATCH="${M_MATCH}meta l4proto $M_PROTO " ; fi ;;
+		only) M_ONLY=only ; shift ;;
+		*) M_ERR="unexpected word '$1'" ; return 1 ;;
+	esac
+done
+return 0
+}
+sdwan_rule_text () { echo "$M_TARGET${M_IN:+ in $M_IN}${M_FROM:+ from $M_FROM}${M_TO:+ to $M_TO}${M_PROTO:+ $M_PROTO}${M_PORTS:+ $M_PORTS}${M_DSCP:+ dscp $M_DSCP}${M_ONLY:+ only}" ; }
+
+#File dei profili e delle regole in righe con i campi, "numero|errore|motivo|riga" se sbagliate. Prima serve sdwan_names
+sdwan_parse_more () { # profiles|rules file
+local line text comment n=0 seen=" " w err
+while IFS= read -r line || [ "$line" != "" ] ; do
+	text=${line%%#*} ; comment=""
+	[[ "$line" != *"#"* ]] || comment=$(sed 's/^ *//;s/ *$//' <<< "${line#*#}")
+	read -r -a w <<< "$text"
+	[ ${#w[@]} -gt 0 ] || continue
+	n=$((n+1)) ; err=""
+	if [ $1 = profiles ] ; then
+		sdwan_profile_words "${w[@]}"
+		if [ "$P_ERR" = "" ] ; then
+			[[ "$seen" != *" $P_NAME "* ]] || P_ERR="same name as another profile"
+			[ $n -le 10 ] || P_ERR="no more than 10 profiles"
+			seen="$seen$P_NAME "
+		fi
+		err=$P_ERR
+		[ "$err" != "" ] || echo "$n|$P_NAME|$P_HOW|$P_LINES|$P_LAT|$P_JIT|$P_LOSS|$comment"
+	else
+		sdwan_rule_words "${w[@]}" ; err=$M_ERR
+		[ "$err" != "" ] || echo "$n|$M_TARGET|$M_ONLY|$M_IN|$M_FROM|$M_TO|$M_PROTO|$M_PORTS|$M_DSCP|$M_MATCH|$(sdwan_rule_text)|$comment"
+	fi
+	[ "$err" = "" ] || echo "$n|errore|${err//|/ }|${text%"${text##*[![:space:]]}"}"
+done < <(cat "$2" 2>/dev/null)
+}
+sdwan_warn () { # PROFILE|RULE righe
+local n name err text
+while IFS='|' read -r n name err text ; do [ "$name" != errore ] || echo "WRONG $1 SKIPPED: $text: $err" >&2 ; done <<< "$2"
+}
+#Profili e regole: righe in $SDWAN_RUN.new e regole nft. Prima sdwan_rules ci ha scritto le linee
+sdwan_more () { # "interfacce wan"
+local rows n name how lines lat jit loss comment target only match text id=0 key l w ids
+local -A line pid
+while IFS='|' read -r n name _ ; do line[$name]=$n ; done < "$SDWAN_RUN.new"
+sdwan_names
+rows=$(sdwan_parse_more profiles "$SDWAN_PROFILES") ; sdwan_warn PROFILE "$rows"
+while IFS='|' read -r n name how lines lat jit loss comment ; do
+	[ "$n" != "" ] && [ "$name" != errore ] || continue
+	ids=""
+	for l in ${lines//,/ } ; do w=${l#"${l%%:*}"} ; w=${w#:} ; ids="$ids${ids:+,}${line[${l%%:*}]}:${w:-1}" ; done
+	id=$((id+1)) ; pid[$name]=$id ; pid["$name row"]="$name|$how|$ids|$lat|$jit|$loss"
+	echo "@$id|${pid["$name row"]}|" >> "$SDWAN_RUN.new"
+done <<< "$rows"
+rows=$(sdwan_parse_more rules "$SDWAN_RULES") ; sdwan_warn RULE "$rows"
+grep -qv '^[0-9]*|errore|' <<< "$rows" && [ "$rows" != "" ] || return 0
+$NFT "add chain ip mangle sdwan_rules"
+#Solo il primo pacchetto: poi la connessione resta sulla linea che ha preso
+$NFT "add rule ip mangle sdwan_pre iifname != { $1 } ct mark and $SDWAN_MASK == 0 ct state new jump sdwan_rules"
+while IFS='|' read -r n target only _ _ _ _ _ _ match text comment ; do
+	[ "$n" != "" ] && [ "$target" != errore ] || continue
+	key="$target$only"
+	if [ "${pid[$key]}" = "" ] ; then
+		[ $id -lt 15 ] || { echo "WRONG RULE SKIPPED: $text: too many different profiles and lines" >&2 ; continue ; }
+		id=$((id+1)) ; pid[$key]=$id
+		#Una linea scritta al posto di un profilo: un profilo con quella linea sola
+		l=${pid["$target row"]:-"$target|first|${line[$target]}:1|||"}
+		echo "@$id|$l|$only" >> "$SDWAN_RUN.new"
+	fi
+	echo "*$n|$text" >> "$SDWAN_RUN.new"
+	$NFT "add rule ip mangle sdwan_rules ${match}meta mark set meta mark and 0xff0fffff or $(printf '0x%08x' $((pid[$key] << 20))) counter accept comment \"SDWAN rule $n\""
+done <<< "$rows"
+}
+
 #Regole nft delle linee, e la configurazione nuova in $SDWAN_RUN.new. La usa start prima di caricare le regole.
 #Una linea tiene l'id che aveva: le connessioni già aperte lo portano nel ct mark
 sdwan_rules () {
@@ -72,13 +229,13 @@ done <<< "$rows"
 rows=$(grep -v '^[0-9]*|errore|' <<< "$rows")
 [ "$rows" != "" ] || return 0
 keep=$(printf '0x%08x' $keep)
-while IFS='|' read -r id _ ; do [ "$id" = "" ] || used="$used$id " ; done < <(cat "$SDWAN_RUN" 2>/dev/null)
+while IFS='|' read -r id _ ; do [ "$id" = "" ] || used="$used$id " ; done < <(sdwan_lines)
 $NFT "add chain ip mangle sdwan_pre { type filter hook prerouting priority -149; policy accept; }"
 $NFT "add chain ip mangle sdwan_out { type route hook output priority -149; policy accept; }"
 $NFT "add chain ip mangle sdwan_post { type filter hook postrouting priority 149; policy accept; }"
 while IFS='|' read -r n name dev via check _ ; do devs="$devs${devs:+, }\"$dev\"" ; done <<< "$rows"
 while IFS='|' read -r n name dev via check _ ; do
-	id=$(awk -F'|' -v d="$dev" '$3 == d {print $1}' "$SDWAN_RUN" 2>/dev/null)
+	id=$(sdwan_lines | awk -F'|' -v d="$dev" '$3 == d {print $1}')
 	if [ "$id" = "" ] ; then
 		#Meglio un numero libero; se sono finiti, uno di una linea che non c'è più
 		for id in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 ; do [[ "$used" == *" $id "* ]] || break ; done
@@ -92,6 +249,7 @@ while IFS='|' read -r n name dev via check _ ; do
 	$NFT "add rule ip mangle sdwan_out meta mark 0 ct mark and $SDWAN_MASK == $m meta mark set $m counter comment \"SDWAN $name\""
 	$NFT "add rule ip mangle sdwan_post oifname \"$dev\" ct mark and $SDWAN_MASK == 0 ct mark set ct mark and $keep or $m counter comment \"SDWAN $name\""
 done <<< "$rows"
+sdwan_more "$devs"
 }
 
 #Rotta di default di una linea, com'è adesso. Vuota: la linea non si può usare
@@ -109,20 +267,60 @@ sdwan_kill () { conntrack -D -f ipv4 -m $(( $1 << 24 ))/$((SDWAN_MASK)) > /dev/n
 
 sdwan_table () { # tabella rotta
 local now
-now=$(ip -4 route show table $1 2>/dev/null | sed -E 's/ *(proto|linkdown|scope|metric|onlink).*$//;s/ *$//')
+now=$(ip -4 route show table $1 2>/dev/null | tr '\n\t' '  ' | sed -E 's/ (proto|scope) [a-z0-9]+| linkdown| dead| onlink//g;s/ +/ /g;s/ $//')
 [ "$now" != "$2" ] || return 0
 if [ "$2" = "" ] ; then ip -4 route flush table $1 2>/dev/null
-else ip -4 route replace table $1 $2 proto $ROUTE_PROTO 2>&1 | sed -E 's/^(Error: |RTNETLINK answers: )//' | grep . && return 1 ; fi
+else ip -4 route replace table $1 proto $ROUTE_PROTO $2 2>&1 | sed -E 's/^(Error: |RTNETLINK answers: )//' | grep . && return 1 ; fi
 return 0
 }
 sdwan_rule () { # preferenza regola: la mette se non c'è
 grep -q "^$1:" <<< "$RULES" || ip -4 rule add pref $1 $2
 }
 
+#Linee da usare per ogni profilo, dalle misure -> $SDWAN_CHOICE. Tra quelle che vanno si tengono quelle dentro i limiti (se non ce n'è
+#nessuna, tutte), poi si sceglie. Per non andare avanti e indietro: una linea uscita dai limiti ci rientra sotto il 90%, e si cambia la
+#migliore solo se l'altra la batte del 20% e di una misura che si senta
+sdwan_choose () { # "id delle linee con una rotta"
+local out
+out=$(awk -F'|' -v usable=" $1 " '
+FILENAME == ARGV[1] { state[$1] = $4 ; val[$1, "latency"] = $6 ; val[$1, "jitter"] = $7 ; val[$1, "loss"] = $8 ; next }
+FILENAME == ARGV[2] { cur[$1] = $2 ; bad[$1] = "," $3 "," ; next }
+/^@/ {
+	p = substr($1, 2) ; how = $3 ; max["latency"] = $5 ; max["jitter"] = $6 ; max["loss"] = $7
+	n = split($4, l, ",") ; up = ok = out = 0 ; fuori = "" ; k = 0
+	for (i = 1 ; i <= n ; i++) {
+		split(l[i], x, ":") ; id = x[1]
+		if (index(usable, " " id " ") == 0 || state[id] == "down") continue
+		up++ ; buona = 1
+		for (m in max) if (max[m] != "" && val[id, m] != "") {
+			lim = max[m] + 0 ; if (index(bad[p], "," id ",")) lim *= .9
+			if (val[id, m] + 0 > lim) buona = 0
+		}
+		c[up] = id ; peso[id] = x[2] ; dentro[id] = buona
+		if (buona) ok++ ; else fuori = fuori (fuori == "" ? "" : ",") id
+	}
+	scelta = "" ; tot = 0
+	for (i = 1 ; i <= up ; i++) {
+		id = c[i] ; if (ok && !dentro[id]) continue
+		if (how == "balance") { scelta = scelta (scelta == "" ? "" : ",") id ":" peso[id] ; continue }
+		if (how == "first") { if (scelta == "") scelta = id ; continue }
+		v = (val[id, how] == "" ? 99999 : val[id, how] + 0)
+		if (scelta == "" || v < best) { scelta = id ; best = v }
+		tua[id] = v ; valida[id] = NR
+	}
+	#Resta quella di prima se la nuova non è davvero migliore
+	old = cur[p] ; margin = (how == "latency" ? 5 : how == "jitter" ? 2 : 1)
+	if (how != "balance" && how != "first" && old != scelta && valida[old] == NR && (best > tua[old] * .8 || tua[old] - best < margin)) scelta = old
+	print p "|" (scelta == "" ? "none" : scelta) "|" fuori
+}' <(cat "$SDWAN_STATE" 2>/dev/null) <(cat "$SDWAN_CHOICE" 2>/dev/null) "$SDWAN_RUN")
+echo "$out" > "$SDWAN_CHOICE.new" && mv "$SDWAN_CHOICE.new" "$SDWAN_CHOICE"
+}
+
 #Tabelle e "ip rule" come dicono $SDWAN_RUN e $SDWAN_STATE; quello che non serve più si toglie. In uso: la prima linea che va.
 #Se non ne va nessuna, la prima che ha una rotta: magari sono i controlli a non rispondere
 sdwan_sync () (
-local id name dev via check def best="" spare="" ids=" " err i RULES
+local id name dev via check def best="" spare="" ids=" " pids=" " usable="" err i w only RULES
+local -A route
 exec 7> "$APPLY_DIR/sdwan.lock" && flock -w 20 7 || return 1
 RULES=$(ip -4 rule show)
 while IFS='|' read -r id name dev via check ; do
@@ -136,24 +334,43 @@ while IFS='|' read -r id name dev via check ; do
 	fi
 	sdwan_rule $((SDWAN_TABLE+id)) "fwmark $(sdwan_mark $id)/$SDWAN_MASK lookup $((SDWAN_TABLE+id))"
 	[ "$def" != "" ] || continue
+	route[$id]=$def ; usable="$usable $id"
 	[ "$spare" != "" ] || spare=$def
 	[ "$best" != "" ] || grep -qE "^$id\|[^|]*\|$dev\|down\|" "$SDWAN_STATE" 2>/dev/null || best=$def
-done < <(cat "$SDWAN_RUN" 2>/dev/null)
+done < <(sdwan_lines)
+if grep -q '^@' "$SDWAN_RUN" 2>/dev/null ; then
+	sdwan_choose "$usable"
+	while IFS='|' read -r id name _ _ _ _ _ only ; do
+		id=${id#@} ; pids="$pids$id " ; i=$((SDWAN_TABLE+20+id))
+		w=$(sed -nE "s/^$id\|([^|]*)\|.*/\1/p" "$SDWAN_CHOICE")
+		#Nessuna linea: con "only" il traffico si rifiuta, altrimenti la tabella vuota lascia decidere alla linea in uso
+		def=""
+		case "$w" in
+			none) [ "$only" = "" ] || def="unreachable default" ;;
+			*,*) def=default ; for err in ${w//,/ } ; do def="$def nexthop ${route[${err%:*}]#default } weight ${err#*:}" ; done ;;
+			*) def=${route[${w%:*}]} ;;
+		esac
+		err=$(sdwan_table $i "$def") || echo "LINE NOT ACTIVE: $name: $err" >&2
+		sdwan_rule $i "fwmark $(printf '0x%08x' $((id << 20)))/$SDWAN_PMASK lookup $i"
+	done < <(grep '^@' "$SDWAN_RUN")
+else rm -f "$SDWAN_CHOICE" ; fi
 if [ "$ids" != " " ] ; then
 	sdwan_table $SDWAN_TABLE "${best:-$spare}" >&2
 	#Prima le reti che il sistema conosce (LAN, VPN, rotte statiche), di main si salta solo la rotta di default
 	sdwan_rule $SDWAN_TABLE "lookup main suppress_prefixlength 0"
-	sdwan_rule $((SDWAN_TABLE+20)) "lookup $SDWAN_TABLE"
+	sdwan_rule $((SDWAN_TABLE+90)) "lookup $SDWAN_TABLE"
 fi
 for i in $(sed -nE 's/^(71[0-9]{2}):.*/\1/p' <<< "$RULES") ; do
 	id=$((i-SDWAN_TABLE))
 	case $id in
-		0|20) [ "$ids" = " " ] || continue ; ip -4 rule del pref $i ; [ $id = 0 ] || ip -4 route flush table $SDWAN_TABLE 2>/dev/null ;;
-		*) [[ "$ids" != *" $id "* ]] || continue
+		0|90) [ "$ids" = " " ] || continue ; ip -4 rule del pref $i ; [ $id = 0 ] || ip -4 route flush table $SDWAN_TABLE 2>/dev/null ;;
+		[1-9]|1[0-5]) [[ "$ids" != *" $id "* ]] || continue
 			#Restano aperte solo le connessioni che continuano a uscire dalla stessa parte
 			def=$(ip -4 route show table $i 2>/dev/null) ; dev=$(sed -nE 's/.* dev ([^ ]+).*/\1/p' <<< "$def")
 			ip -4 rule del pref $i ; ip -4 route flush table $i 2>/dev/null
 			[ "$dev" = "$(ip -4 route show default | head -1 | sed -nE 's/.* dev ([^ ]+).*/\1/p')" ] && [ "$ids" = " " ] || sdwan_kill $id ;;
+		*) [[ "$pids" != *" $((id-20)) "* ]] || continue
+			ip -4 rule del pref $i ; ip -4 route flush table $i 2>/dev/null ;;
 	esac
 done
 return 0
@@ -162,7 +379,7 @@ sdwan_active () { ip -4 route show table $SDWAN_TABLE 2>/dev/null | sed -nE 's/.
 
 sdwan_service () {
 if [ -s "$SDWAN_RUN" ] ; then systemctl start --no-block $SDWAN_SERVICE
-elif [ "$1" != "" ] ; then systemctl stop $SDWAN_SERVICE ; rm -f "$SDWAN_STATE" ; fi > /dev/null 2>&1
+elif [ "$1" != "" ] ; then systemctl stop $SDWAN_SERVICE ; rm -f "$SDWAN_STATE" "$SDWAN_CHOICE" ; fi > /dev/null 2>&1
 return 0
 }
 #Dopo aver caricato le regole: configurazione nuova -> attiva
@@ -200,8 +417,12 @@ while IFS='|' read -r id name dev _ ; do
 	[ "$first" != "" ] || first=$name
 	[ "$dev" != "$active" ] || use=$name
 	! grep -q "^$id|[^|]*|$dev|down|" "$SDWAN_STATE" 2>/dev/null || down="$down${down:+, }$name"
-done < "$SDWAN_RUN"
+done < <(sdwan_lines)
 [ "$down" = "" ] || color_text "red" "${SDWAN_LINES_DOWN:-Linee internet che non rispondono:} $down"
 [ "$use" = "$first" ] || color_text "yellow" "${SDWAN_BACKUP:-Internet passa dalla linea di riserva:} ${use:--}"
+#Profili in cui tutte le linee che vanno sono fuori dai limiti
+down=$(awk -F'|' 'FILENAME == ARGV[1] { if ($2 != "none") { n = split($2, a, ",") ; m = split($3, b, ",") ; for (i = 1 ; i <= n ; i++) { sub(/:.*/, "", a[i]) ; for (j = 1 ; j <= m ; j++) if (a[i] == b[j]) bad["@" $1] = 1 } } ; next }
+	/^@/ && bad[$1] && !seen[$2]++ { printf "%s%s", sep, $2 ; sep = ", " }' <(cat "$SDWAN_CHOICE" 2>/dev/null) "$SDWAN_RUN")
+[ "$down" = "" ] || color_text "yellow" "${SDWAN_OVER:-Profili SD-WAN con tutte le linee fuori dai limiti:} $down"
 systemctl is-active --quiet $SDWAN_SERVICE || color_text "red" "${SDWAN_STOPPED:-firewallo-sdwan.service è fermo: se una linea cade non si cambia linea.}"
 }

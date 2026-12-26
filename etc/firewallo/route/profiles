@@ -1,0 +1,9 @@
+# SD-WAN profiles: which internet lines to use and how to choose. Better written with "firewallo-ctl sdwan profile add".
+#
+# <name> <first|latency|jitter|loss|balance> <line>,<line>... [max-latency <ms>] [max-jitter <ms>] [max-loss <%>] [# comment]
+#
+# first: the first line that works and is within the limits. latency, jitter, loss: the best one. balance: all of them, also with a
+# weight for each (fiber:3,backup:1). If no line is within the limits they are all good.
+#
+# voice jitter fiber,backup max-latency 150 max-jitter 30 max-loss 1
+# web balance fiber:3,backup:1
