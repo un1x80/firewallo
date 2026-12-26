@@ -69,6 +69,14 @@ usage: firewallo-ctl [--json] <command>
   route add <network|default> [via <gateway>] [dev <interface>] [metric <n>] [comment <text>]
                   e.g. route add 10.20.0.0/16 via 192.168.1.254
   route del <n>   both need apply, which also covers the routes: without a confirm they go back
+  sdwan           internet lines: which one is used and which ones work
+  sdwan add <name> <interface> [via <gateway>] [check <address>,<address>] [comment <text>]
+                  e.g. sdwan add fiber ppp0, sdwan add backup ens22 via 192.168.0.254
+                  the first line is the main one. check: addresses to ping, 1.1.1.1,8.8.8.8 if not given
+  sdwan edit <name> <interface> [via ...] [check ...] [comment <text>], sdwan del <name>
+  sdwan move <name> <position>
+  sdwan <failover|off>
+                  use the first line that works, or only the default route of the system. All need apply
   geo             rules by country, and how old the lists of addresses are
   geo <block|accept> <zone> [from <country>] [to <country>] [source <address>] [dest <address>]
       [tcp|udp] [dport <port>] [sport <port>] [comment <text>] [log]
@@ -96,7 +104,7 @@ usage: firewallo-ctl [--json] <command>
   logs [1m|1h|1d|1w] [text]
                   firewall log lines, the last 500
   read <file>, write <file> <md5 of the current content, or new> <new content in base64>
-                  file: a zone, dpi, conf, nat, mangle, routes (static routes),
+                  file: a zone, dpi, conf, nat, mangle, routes (static routes), lines (SD-WAN),
                   route (your own script), interfaces, sysctl
   export [file], import <file>
                   back up and restore /etc/firewallo; with --json as base64, import base64:...
@@ -135,13 +143,13 @@ if [ "$JSON" != yes ] ; then
 	color_text "blue" "firewallo $VERS"
 	if fw_running ; then color_text "green" "${CTL_RUNNING:-Firewall attivo.}" ; else color_text "red" "${CTL_STOPPED:-Firewall fermo: tutto aperto.}" ; fi
 	[ "$pending" = null ] || color_text "yellow" "${CTL_PENDING:-Regole in prova, senza conferma (firewallo-ctl confirm) tornano quelle di prima. Secondi rimasti:} $pending"
-	save_status ; check_conf ; dpi_status ; ips_status ; route_status ; geo_status
+	save_status ; check_conf ; dpi_status ; ips_status ; route_status ; sdwan_status ; geo_status
 	return 0
 fi
 color_text () { printf '%s\t%s\n' "$1" "$2" ; }
 out=$(save_status) && saved=false	#save_status torna 0 se c'è qualcosa da salvare
 fw_running || saved=null
-out=$(printf '%s\n' "$out" ; check_conf ; dpi_status ; ips_status ; route_status ; geo_status)
+out=$(printf '%s\n' "$out" ; check_conf ; dpi_status ; ips_status ; route_status ; sdwan_status ; geo_status)
 printf '{"ok":true,"version":%s,"running":%s,"saved":%s,"ipv6":%s,"pending":%s,"messages":[' "$(json_str "$VERS")" \
 	"$(json_bool fw_running)" "$saved" "$(json_bool [ "$IPV6" != no ])" "$pending"
 while IFS=$'\t' read -r color text ; do
@@ -982,6 +990,100 @@ esac
 journalctl -k -q --no-pager -o short-iso --since "$since" 2>/dev/null | grep -E ' IN=.* OUT=' | grep -F -- "${2:-IN=}" | tail -n 500 | show_text
 }
 
+# ---------- sdwan ----------
+do_sdwan () {
+local what=$1 n name dev via check comment sep="" text FILE="$SDWAN_FILE" rows row active loaded state since ms used pos i all=() data=()
+case "$what:$#" in
+	:0|failover:1|off:1|del:2|move:3) ;;
+	add:*|edit:*) [ $# -ge 3 ] || fail 2 "usage: firewallo-ctl sdwan $what <name> <interface> [via <gateway>] [check <address>,<address>] [comment <text>]" ;;
+	*) fail 2 "usage: firewallo-ctl sdwan [add|edit <name> <interface> [via <gateway>] [check <address>,<address>] [comment <text>] | del <name> | move <name> <position> | failover | off]" ;;
+esac
+[ "$what" = "" ] || lock
+[ -e "$FILE" ] || [ "$what" = "" ] || { mkdir -p "${FILE%/*}" && install -m 644 /dev/null "$FILE" ; } || fail 1 "cannot create $FILE"
+rows=$(sdwan_parse "$FILE")
+case "$what" in
+	"")
+		active=$(sdwan_active)
+		if [ "$JSON" = yes ] ; then printf '{"ok":true,"mode":"%s","loaded":%s,"running":%s,"lines":[' "$(sdwan_on && echo failover || echo off)" "$(json_bool [ -s "$SDWAN_RUN" ])" "$(json_bool systemctl is-active --quiet $SDWAN_SERVICE)"
+		else color_text "blue" "SD-WAN: $(sdwan_on && echo failover || echo off)" ; fi
+		while IFS='|' read -r n name dev via check comment ; do
+			[ "$n" != "" ] || continue
+			if [ "$name" = errore ] ; then
+				[ "$JSON" != yes ] || { printf '%s{"n":%s,"error":%s,"text":%s}' "$sep" "$n" "$(json_str "$dev")" "$(json_str "$via")" ; sep=, ; continue ; }
+				color_text "red" "$(printf '%3d  %s (%s)' "$n" "$via" "$dev")" ; continue
+			fi
+			loaded=no ; ! cut -d'|' -f2- "$SDWAN_RUN" 2>/dev/null | grep -qxF "$name|$dev|$via|${check:-$SDWAN_CHECK}" || loaded=yes
+			state="" ; since="" ; ms="" ; used=no
+			if [ $loaded = yes ] ; then
+				IFS='|' read -r _ _ _ state since ms < <(awk -F'|' -v n="$name" -v d="$dev" '$2 == n && $3 == d' "$SDWAN_STATE" 2>/dev/null)
+				[ "$dev" != "$active" ] || used=yes
+			fi
+			if [ "$JSON" = yes ] ; then
+				printf '%s{"n":%s,"name":"%s","dev":"%s","via":"%s","check":%s,"comment":%s,"loaded":%s,"state":"%s","since":%s,"ms":%s,"active":%s}' "$sep" "$n" "$name" "$dev" "$via" \
+					"$(json_words "$(tr ',' ' ' <<< "${check:-$SDWAN_CHECK}")")" "$(json_str "$comment")" "$(json_bool [ $loaded = yes ])" "${state:-unknown}" "${since:-null}" "${ms:-null}" "$(json_bool [ $used = yes ])" ; sep=,
+			else
+				case "$loaded:$state" in
+					no:*) text=${CTL_ROUTE_NEW:-da caricare con apply} ;;
+					yes:up) text="${CTL_SDWAN_UP:-funziona dal} $(date -d "@$since" '+%d/%m %H:%M')${ms:+, $ms ms}" ;;
+					yes:down) text="${CTL_SDWAN_DOWN:-NON RISPONDE dal} $(date -d "@$since" '+%d/%m %H:%M')" ;;
+					*) text=${CTL_SDWAN_WAIT:-controllo in corso} ;;
+				esac
+				[ $used = no ] || text="$text, ${CTL_SDWAN_USED:-IN USO}"
+				printf '%3d  %s%s  [%s]\n' "$n" "$(sdwan_text "$name" "$dev" "$via" "$check")" "${comment:+  # $comment}" "$text"
+			fi
+		done <<< "$rows"
+		[ "$JSON" != yes ] || echo ']}'
+		return 0 ;;
+	failover|off)
+		if [ $what = failover ] ; then
+			command -v conntrack > /dev/null || fail 1 "conntrack is missing: apt install conntrack"
+			ping -h 2>&1 | grep -q -- '-m' || fail 1 "ping cannot choose the line: apt install iputils-ping"
+			[ "$(grep -c '^[0-9]*|' <<< "$rows")" -ge 2 ] || fail 1 "at least two lines are needed: firewallo-ctl sdwan add <name> <interface> ..."
+			! grep -q '|errore|' <<< "$rows" || fail 1 "wrong line in $FILE: $(sed -nE 's/^[0-9]+\|errore\|([^|]*)\|(.*)$/\2: \1/p' <<< "$rows" | head -1)"
+		fi
+		FILE=$(readlink -f "$DIRCONF/firewallo.conf") ; ips_conf SDWAN $what
+		done_ok "SD-WAN: $what. ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}" ; return 0 ;;
+	add|edit)
+		shift ; comment="" ; n=$(( $# - 1 ))
+		if [ "${!n}" = comment ] ; then comment=${!#} ; comment_ok "$comment" ; set -- "${@:1:$(( $# - 2 ))}" ; fi
+		[ $# -ge 2 ] && sdwan_words "$@" || fail 2 "${L_ERR:-the interface is missing}"
+		text="$(sdwan_text "$L_NAME" "$L_DEV" "$L_VIA" "$L_CHECK")${comment:+ # $comment}" ;;
+esac
+#Il file in righe, con i numeri di quelle che sono linee
+mapfile -t all < "$FILE" ; i=0 ; n=""
+for row in "${!all[@]}" ; do
+	read -r name _ <<< "${all[$row]%%#*}"
+	[ "$name" != "" ] || continue
+	data+=("$row") ; i=$((i+1))
+	#Si può togliere anche una riga sbagliata, con il suo nome
+	[ "$name" != "$([ $what = add ] || [ $what = edit ] && echo "$L_NAME" || echo "$2")" ] || { [ "$n" != "" ] || { n=$row ; pos=$i ; } ; }
+done
+if [ $what = add ] ; then
+	[ "$n" = "" ] || fail 1 "there is already a line called $L_NAME: use sdwan edit"
+	all+=("$text")
+else
+	[ "$n" != "" ] || fail 1 "there is no line called '$([ $what = edit ] && echo "$L_NAME" || echo "$2")'"
+	case $what in
+		edit) all[$n]=$text ;;
+		del) text=${all[$n]} ; unset "all[$n]" ;;
+		move)
+			[[ "$3" =~ ^[1-8]$ ]] && [ "$3" -le ${#data[@]} ] || fail 2 "wrong position '$3'"
+			[ "$3" != "$pos" ] || fail 1 "$2 is already number $3"
+			text=${all[$n]} ; i=${data[$(( $3 - 1 ))]} ; unset "all[$n]"
+			if [ "$3" -lt "$pos" ] ; then all[$i]="$text"$'\n'"${all[$i]}" ; else all[$i]="${all[$i]}"$'\n'"$text" ; fi ;;
+	esac
+fi
+row=$(printf '%s\n' "${all[@]}")
+name=$(sdwan_parse <(echo "$row") | sed -nE 's/^[0-9]+\|errore\|([^|]*)\|.*$/\1/p' | head -1)
+[ $what = del ] || [ $what = move ] || [ "$name" = "" ] || fail 1 "$name"
+#Con una linea sola l'SD-WAN acceso non serve, ma non fa danni
+printf '%s\n' "$row" | replace_file lines text || fail 1 "cannot change $FILE"
+case $what in add) name=${CTL_SDWAN_ADDED:-Aggiunta la linea} ;; edit) name=${CTL_SDWAN_EDITED:-Cambiata la linea} ;; del) name=${CTL_SDWAN_DELETED:-Tolta la linea} ;; move) name="${CTL_SDWAN_MOVED:-Spostata la linea} $3:" ;; esac
+text="$name $text."
+sdwan_on || text="$text ${CTL_SDWAN_OFF:-SD-WAN spento, si accende con: firewallo-ctl sdwan failover.}"
+done_ok "$text ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
+}
+
 # ---------- read, write ----------
 # File modificabili a mano, come dal menù. Sono script eseguiti da root: chi può scriverli comanda la macchina.
 # Con FIREWALLO_CTL_EDIT=no nella riga di authorized_keys write e import si rifiutano
@@ -992,6 +1094,7 @@ case "$1" in
 	nat|mangle|route) FILE="$DIRCONF/$1/firewallo.$1" ;;
 	dpi) FILE="$DIRCONF/filter/dpi" ;;
 	routes) FILE="$ROUTE_FILE" ; KIND=text ;;
+	lines) FILE="$SDWAN_FILE" ; KIND=text ;;
 	interfaces) FILE="${FIREWALLO_ETC:-/etc}/network/interfaces" ; KIND=text ;;
 	sysctl) FILE="${FIREWALLO_ETC:-/etc}/sysctl.d/firewallo.conf" ; KIND=text ;;
 	*) [[ "$1" =~ ^(lan|wan|dmz|vpns|fw)2(lan|wan|dmz|vpns|fw)$ ]] || fail 2 "unknown file '$1'"
@@ -1026,6 +1129,9 @@ if [ $KIND = bash ] ; then
 elif [ "$1" = routes ] ; then
 	err=$(route_parse "$tmp" | sed -nE 's/^[0-9]+\|errore\|([^|]*)\|(.*)$/\2: \1/p' | head -1)
 	[ "$err" = "" ] || fail 1 "wrong route $err"
+elif [ "$1" = lines ] ; then
+	err=$(sdwan_parse "$tmp" | sed -nE 's/^[0-9]+\|errore\|([^|]*)\|(.*)$/\2: \1/p' | head -1)
+	[ "$err" = "" ] || fail 1 "wrong line $err"
 elif [ "$1" = interfaces ] && command -v ifquery > /dev/null ; then
 	err=$(ifquery --list -a -i "$tmp" 2>&1 >/dev/null) || fail 1 "wrong syntax: $(sed "s|$tmp:||" <<< "$err" | head -1)"
 fi
@@ -1189,7 +1295,7 @@ lock
 if ! apply_pending ; then
 	( umask 077 ; { echo "flush ruleset" ; rules_list ; } > "$APPLY_PREV.new" ) &&
 	$NFT -c -f "$APPLY_PREV.new" 2>/dev/null || { rm -f "$APPLY_PREV.new" ; fail 1 "cannot save the running rules, nothing was changed" ; }
-	route_keep
+	route_keep ; sdwan_keep
 	mv "$APPLY_PREV.new" "$APPLY_PREV"
 fi
 #Prima il timer e poi le regole: se le regole chiudono fuori chi le carica, il ritorno è già pronto
@@ -1206,7 +1312,7 @@ if ! out=$(FIREWALLO_APPLY=yes /usr/libexec/firewallo/firewallo.nft start 2>&1 9
 	timer_stop ; rollback_now
 	fail 1 "rules not loaded, the previous ones are still running: $(grep -E 'ERROR' <<< "$out" | plain)"
 fi
-skipped=$(sed -E 's/\x1b\[[0-9;]*m//g' <<< "$out" | grep -E '^(WRONG (RULE|ROUTE) SKIPPED|ROUTE NOT ACTIVE): ' | sed 's/^WRONG RULE SKIPPED: //')
+skipped=$(sed -E 's/\x1b\[[0-9;]*m//g' <<< "$out" | grep -E '^(WRONG (RULE|ROUTE|LINE) SKIPPED|(ROUTE|LINE) NOT ACTIVE): ' | sed 's/^WRONG RULE SKIPPED: //')
 if [ "$JSON" = yes ] ; then
 	while IFS= read -r row ; do
 		[ "$row" = "" ] || { json="$json$sep$(json_str "$row")" ; sep=, ; }
@@ -1222,7 +1328,7 @@ do_confirm () {
 local n text
 lock
 apply_pending || fail 1 "nothing to confirm"
-rm -f "$APPLY_PREV" "$ROUTE_PREV" "$DEADLINE" ; timer_stop
+rm -f "$APPLY_PREV" "$ROUTE_PREV" "$SDWAN_PREV" "$DEADLINE" ; timer_stop
 if n=$(version_keep "$APPLY_VERSION" 2>/dev/null) ; then text="${CTL_VERSION:-Versione} $n." ; else text="${CTL_VERSION_FAILED:-Versione della configurazione non salvata.}" ; fi
 rm -f "$APPLY_VERSION".*
 done_ok "${CTL_CONFIRMED:-Regole confermate. Per averle anche al riavvio: firewallo-ctl save.} $text"
@@ -1231,6 +1337,7 @@ done_ok "${CTL_CONFIRMED:-Regole confermate. Per averle anche al riavvio: firewa
 rollback_now () {
 route_rollback 9>&-
 geo_nft "$NFT" "$APPLY_PREV" || /usr/libexec/firewallo/firewallo-boot > /dev/null 9>&- || return 1
+sdwan_rollback 9>&-
 rm -f "$APPLY_PREV" "$DEADLINE" "$APPLY_VERSION".*
 }
 do_rollback () {
@@ -1259,7 +1366,7 @@ for a in "$@" ; do
 done
 CMD=${ARGS[0]}
 case "$CMD:${#ARGS[@]}" in
-	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|dos:*|ips:*|route:*|geo:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
+	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|dos:*|ips:*|route:*|sdwan:*|geo:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
 	:*) usage >&2 ; exit 2 ;;
 	status:*|list:*|apply:*|confirm:*|rollback:*|save:*|stop:*|reset:*|ruleset:*|last-start:*|logs:*|export:*) fail 2 "too many arguments for $CMD" ;;
 	*) fail 2 "unknown command '$CMD'" ;;

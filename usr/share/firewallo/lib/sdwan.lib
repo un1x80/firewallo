@@ -1,0 +1,207 @@
+#!/bin/bash
+#SD-WAN: più linee internet, con il passaggio a quella di riserva. La carica firewallo.lib. Solo IPv4.
+#$SDWAN_FILE è scritto dall'utente, la prima linea è la principale. Con start e apply le righe giuste passano in $SDWAN_RUN, save le
+#copia in $SDWAN_SAVED per l'avvio. firewallo-sdwan.service controlla le linee e scrive in $SDWAN_STATE come stanno.
+#Ogni linea ha un numero (id) e una tabella di rotte, 7100+id; la tabella 7100 è la linea in uso. La rotta di default del sistema (PPP,
+#DHCP) non si tocca mai: togliendo le nostre "ip rule" torna tutto come prima.
+#Una connessione resta sulla linea da cui è partita o arrivata: l'id sta nel ct mark (bit 24-27; DPI e IPS usano il 30 e il 29).
+SDWAN_FILE="$DIRCONF/route/lines"
+SDWAN_RUN="/run/firewallo/sdwan"
+SDWAN_STATE="/run/firewallo/sdwan.state" #id|nome|interfaccia|up o down|da quando|ms
+SDWAN_SAVED="/var/lib/firewallo/sdwan"
+SDWAN_PREV="$APPLY_DIR/previous.sdwan"
+SDWAN_SERVICE="firewallo-sdwan.service"
+SDWAN_TABLE=7100
+SDWAN_MASK=0x0f000000
+SDWAN_CHECK="1.1.1.1,8.8.8.8"
+
+sdwan_on () { [ "$SDWAN" = failover ] ; }
+sdwan_mark () { printf '0x%08x' $(( $1 << 24 )) ; }
+
+#Linea scritta a parole -> L_NAME L_DEV L_VIA L_CHECK, oppure L_ERR
+sdwan_words () {
+local FAM c ok
+L_ERR="" ; L_NAME=$1 ; L_DEV=$2 ; L_VIA="" ; L_CHECK=""
+[[ "$1" =~ ^[a-zA-Z][a-zA-Z0-9_-]{0,14}$ ]] || { L_ERR="wrong name '$1' (letters, digits, _ and -)" ; return 1 ; }
+[[ "$2" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,14}$ ]] || { L_ERR="wrong interface '$2'" ; return 1 ; }
+[[ " ${WANIF[*]} " == *" $2 "* ]] || { L_ERR="$2 is not in WANIF" ; return 1 ; }
+shift 2
+while [ $# -gt 0 ] ; do
+	case "$1:$2" in
+		via:?*) addr_ok "$2" && [ $FAM = ip ] && [[ "$2" != */* ]] || { L_ERR="wrong gateway '$2'" ; return 1 ; } ; L_VIA=$2 ;;
+		check:?*) [[ "$2" =~ ^[0-9.]+(,[0-9.]+){0,3}$ ]] && ok=yes || ok=no
+			for c in ${2//,/ } ; do addr_ok "$c" && [ $FAM = ip ] || ok=no ; done
+			[ $ok = yes ] || { L_ERR="wrong check '$2' (up to 4 IPv4 addresses, e.g. $SDWAN_CHECK)" ; return 1 ; } ; L_CHECK=$2 ;;
+		*) L_ERR="unexpected word '$1'" ; return 1 ;;
+	esac
+	shift 2
+done
+return 0
+}
+sdwan_text () { echo "$1 $2${3:+ via $3}${4:+ check $4}" ; } # nome interfaccia gateway controlli
+
+#File -> "numero|nome|interfaccia|gateway|controlli|commento", per una riga sbagliata "numero|errore|motivo|riga"
+sdwan_parse () { # file
+local line text comment n=0 seen=" " w
+while IFS= read -r line || [ "$line" != "" ] ; do
+	text=${line%%#*} ; comment=""
+	[[ "$line" != *"#"* ]] || comment=$(sed 's/^ *//;s/ *$//' <<< "${line#*#}")
+	read -r -a w <<< "$text"
+	[ ${#w[@]} -gt 0 ] || continue
+	n=$((n+1))
+	if sdwan_words "${w[@]}" ; then
+		if [[ "$seen" == *" $L_NAME "* ]] || [[ "$seen" == *" @$L_DEV "* ]] ; then L_ERR="same name or interface as another line"
+		elif [ $n -gt 8 ] ; then L_ERR="no more than 8 lines" ; fi
+		seen="$seen$L_NAME @$L_DEV "
+	fi
+	if [ "$L_ERR" = "" ] ; then echo "$n|$L_NAME|$L_DEV|$L_VIA|$L_CHECK|$comment"
+	else echo "$n|errore|${L_ERR//|/ }|$text" ; fi
+done < <(cat "$1" 2>/dev/null)
+}
+
+#Regole nft delle linee, e la configurazione nuova in $SDWAN_RUN.new. La usa start prima di caricare le regole.
+#Una linea tiene l'id che aveva: le connessioni già aperte lo portano nel ct mark
+sdwan_rules () {
+local n name dev via check id used=" " devs="" m keep=$((0xffffffff ^ SDWAN_MASK)) rows
+mkdir -p -m 700 "$APPLY_DIR" ; rm -f "$SDWAN_RUN.new"
+sdwan_on || return 0
+rows=$(sdwan_parse "$SDWAN_FILE")
+while IFS='|' read -r n name dev via check _ ; do
+	[ "$name" != errore ] || echo "WRONG LINE SKIPPED: $via: $dev" >&2
+done <<< "$rows"
+rows=$(grep -v '^[0-9]*|errore|' <<< "$rows")
+[ "$rows" != "" ] || return 0
+keep=$(printf '0x%08x' $keep)
+while IFS='|' read -r id _ ; do [ "$id" = "" ] || used="$used$id " ; done < <(cat "$SDWAN_RUN" 2>/dev/null)
+$NFT "add chain ip mangle sdwan_pre { type filter hook prerouting priority -149; policy accept; }"
+$NFT "add chain ip mangle sdwan_out { type route hook output priority -149; policy accept; }"
+$NFT "add chain ip mangle sdwan_post { type filter hook postrouting priority 149; policy accept; }"
+while IFS='|' read -r n name dev via check _ ; do devs="$devs${devs:+, }\"$dev\"" ; done <<< "$rows"
+while IFS='|' read -r n name dev via check _ ; do
+	id=$(awk -F'|' -v d="$dev" '$3 == d {print $1}' "$SDWAN_RUN" 2>/dev/null)
+	if [ "$id" = "" ] ; then
+		#Meglio un numero libero; se sono finiti, uno di una linea che non c'è più
+		for id in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 ; do [[ "$used" == *" $id "* ]] || break ; done
+		used="$used$id "
+	fi
+	echo "$id|$name|$dev|$via|${check:-$SDWAN_CHECK}" >> "$SDWAN_RUN.new"
+	m=$(sdwan_mark $id)
+	$NFT "add rule ip mangle sdwan_pre iifname \"$dev\" ct mark and $SDWAN_MASK == 0 ct mark set ct mark and $keep or $m counter comment \"SDWAN $name\""
+	$NFT "add rule ip mangle sdwan_pre iifname != { $devs } ct mark and $SDWAN_MASK == $m meta mark set meta mark and $keep or $m counter comment \"SDWAN $name\""
+	#Chi ha già un suo mark (WireGuard, i controlli delle linee) sa già da dove uscire
+	$NFT "add rule ip mangle sdwan_out meta mark 0 ct mark and $SDWAN_MASK == $m meta mark set $m counter comment \"SDWAN $name\""
+	$NFT "add rule ip mangle sdwan_post oifname \"$dev\" ct mark and $SDWAN_MASK == 0 ct mark set ct mark and $keep or $m counter comment \"SDWAN $name\""
+done <<< "$rows"
+}
+
+#Rotta di default di una linea, com'è adesso. Vuota: la linea non si può usare
+sdwan_default () { # interfaccia gateway
+local link via=$2
+link=$(ip -4 -o addr show dev "$1" up 2>/dev/null) ; [ "$link" != "" ] || return 1
+if [ "$via" = "" ] ; then
+	via=$(ip -4 route show default dev "$1" 2>/dev/null | sed -nE 's/^default via ([0-9.]+).*/\1/p' | head -1)
+	[ "$via" != "" ] || ip link show dev "$1" | grep -q POINTOPOINT || return 1
+fi
+echo "default ${via:+via $via }dev $1"
+}
+#Le connessioni di una linea caduta: con l'indirizzo dell'altra non funzionerebbero, e UDP (VPN, telefoni) ci resterebbe attaccato
+sdwan_kill () { conntrack -D -f ipv4 -m $(( $1 << 24 ))/$((SDWAN_MASK)) > /dev/null 2>&1 ; }
+
+sdwan_table () { # tabella rotta
+local now
+now=$(ip -4 route show table $1 2>/dev/null | sed -E 's/ *(proto|linkdown|scope|metric|onlink).*$//;s/ *$//')
+[ "$now" != "$2" ] || return 0
+if [ "$2" = "" ] ; then ip -4 route flush table $1 2>/dev/null
+else ip -4 route replace table $1 $2 proto $ROUTE_PROTO 2>&1 | sed -E 's/^(Error: |RTNETLINK answers: )//' | grep . && return 1 ; fi
+return 0
+}
+sdwan_rule () { # preferenza regola: la mette se non c'è
+grep -q "^$1:" <<< "$RULES" || ip -4 rule add pref $1 $2
+}
+
+#Tabelle e "ip rule" come dicono $SDWAN_RUN e $SDWAN_STATE; quello che non serve più si toglie. In uso: la prima linea che va.
+#Se non ne va nessuna, la prima che ha una rotta: magari sono i controlli a non rispondere
+sdwan_sync () (
+local id name dev via check def best="" spare="" ids=" " err i RULES
+exec 7> "$APPLY_DIR/sdwan.lock" && flock -w 20 7 || return 1
+RULES=$(ip -4 rule show)
+while IFS='|' read -r id name dev via check ; do
+	[ "$id" != "" ] || continue
+	ids="$ids$id "
+	#Il controllo del percorso inverso deve accettare le risposte da tutte le linee (2), non solo da quella in uso (1)
+	i=/proc/sys/net/ipv4/conf ; [ ! -e "$i/$dev/rp_filter" ] || [ "$(sort -n $i/all/rp_filter "$i/$dev/rp_filter" | tail -1)" != 1 ] || echo 2 > "$i/$dev/rp_filter"
+	def=$(sdwan_default "$dev" "$via")
+	if ! err=$(sdwan_table $((SDWAN_TABLE+id)) "$def") ; then
+		echo "LINE NOT ACTIVE: $name ($def): $err" >&2 ; def="" ; ip -4 route flush table $((SDWAN_TABLE+id)) 2>/dev/null
+	fi
+	sdwan_rule $((SDWAN_TABLE+id)) "fwmark $(sdwan_mark $id)/$SDWAN_MASK lookup $((SDWAN_TABLE+id))"
+	[ "$def" != "" ] || continue
+	[ "$spare" != "" ] || spare=$def
+	[ "$best" != "" ] || grep -qE "^$id\|[^|]*\|$dev\|down\|" "$SDWAN_STATE" 2>/dev/null || best=$def
+done < <(cat "$SDWAN_RUN" 2>/dev/null)
+if [ "$ids" != " " ] ; then
+	sdwan_table $SDWAN_TABLE "${best:-$spare}" >&2
+	#Prima le reti che il sistema conosce (LAN, VPN, rotte statiche), di main si salta solo la rotta di default
+	sdwan_rule $SDWAN_TABLE "lookup main suppress_prefixlength 0"
+	sdwan_rule $((SDWAN_TABLE+20)) "lookup $SDWAN_TABLE"
+fi
+for i in $(sed -nE 's/^(71[0-9]{2}):.*/\1/p' <<< "$RULES") ; do
+	id=$((i-SDWAN_TABLE))
+	case $id in
+		0|20) [ "$ids" = " " ] || continue ; ip -4 rule del pref $i ; [ $id = 0 ] || ip -4 route flush table $SDWAN_TABLE 2>/dev/null ;;
+		*) [[ "$ids" != *" $id "* ]] || continue
+			#Restano aperte solo le connessioni che continuano a uscire dalla stessa parte
+			def=$(ip -4 route show table $i 2>/dev/null) ; dev=$(sed -nE 's/.* dev ([^ ]+).*/\1/p' <<< "$def")
+			ip -4 rule del pref $i ; ip -4 route flush table $i 2>/dev/null
+			[ "$dev" = "$(ip -4 route show default | head -1 | sed -nE 's/.* dev ([^ ]+).*/\1/p')" ] && [ "$ids" = " " ] || sdwan_kill $id ;;
+	esac
+done
+return 0
+)
+sdwan_active () { ip -4 route show table $SDWAN_TABLE 2>/dev/null | sed -nE 's/.* dev ([^ ]+).*/\1/p' ; } # interfaccia in uso
+
+sdwan_service () {
+if [ -s "$SDWAN_RUN" ] ; then systemctl start --no-block $SDWAN_SERVICE
+elif [ "$1" != "" ] ; then systemctl stop $SDWAN_SERVICE ; rm -f "$SDWAN_STATE" ; fi > /dev/null 2>&1
+return 0
+}
+#Dopo aver caricato le regole: configurazione nuova -> attiva
+sdwan_load () {
+local had=""
+[ ! -s "$SDWAN_RUN" ] || had=yes
+if [ -e "$SDWAN_RUN.new" ] ; then mv "$SDWAN_RUN.new" "$SDWAN_RUN" ; else : > "$SDWAN_RUN" ; fi
+[ "$had" = "" ] && [ ! -s "$SDWAN_RUN" ] && return 0
+sdwan_sync
+sdwan_service "$had"
+}
+#apply e rollback, come le rotte statiche
+sdwan_keep () { cp "$SDWAN_RUN" "$SDWAN_PREV" 2>/dev/null || cp "$SDWAN_SAVED" "$SDWAN_PREV" 2>/dev/null || : > "$SDWAN_PREV" ; }
+sdwan_rollback () {
+[ -e "$SDWAN_PREV" ] || return 0
+rm -f "$SDWAN_RUN.new" ; mv "$SDWAN_PREV" "$SDWAN_RUN.new"
+sdwan_load 2>/dev/null
+}
+sdwan_saved () { [ ! -e "$SDWAN_RUN" ] || cmp -s <(cat "$SDWAN_RUN") <(cat "$SDWAN_SAVED" 2>/dev/null) ; }
+sdwan_save () {
+[ -e "$SDWAN_RUN" ] || return 0
+if [ -s "$SDWAN_RUN" ] ; then
+	install -m 600 "$SDWAN_RUN" "$SDWAN_SAVED.new" && mv "$SDWAN_SAVED.new" "$SDWAN_SAVED" && systemctl enable $SDWAN_SERVICE
+elif [ -e "$SDWAN_SAVED" ] ; then
+	rm -f "$SDWAN_SAVED" ; systemctl disable $SDWAN_SERVICE
+fi
+}
+
+#Avvisi per il menù e per status
+sdwan_status () {
+local id name dev state since down="" first="" use="" active
+[ -s "$SDWAN_RUN" ] || return 0
+active=$(sdwan_active)
+while IFS='|' read -r id name dev _ ; do
+	[ "$first" != "" ] || first=$name
+	[ "$dev" != "$active" ] || use=$name
+	! grep -q "^$id|[^|]*|$dev|down|" "$SDWAN_STATE" 2>/dev/null || down="$down${down:+, }$name"
+done < "$SDWAN_RUN"
+[ "$down" = "" ] || color_text "red" "${SDWAN_LINES_DOWN:-Linee internet che non rispondono:} $down"
+[ "$use" = "$first" ] || color_text "yellow" "${SDWAN_BACKUP:-Internet passa dalla linea di riserva:} ${use:--}"
+systemctl is-active --quiet $SDWAN_SERVICE || color_text "red" "${SDWAN_STOPPED:-firewallo-sdwan.service è fermo: se una linea cade non si cambia linea.}"
+}

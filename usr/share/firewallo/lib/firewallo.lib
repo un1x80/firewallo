@@ -220,6 +220,11 @@ if [ "$running" != "" ] && ! route_saved ; then
 	pending=0
 fi
 
+if [ "$running" != "" ] && ! sdwan_saved ; then
+	color_text "red" "${SAVE_SDWAN:-Linee internet (SD-WAN) non salvate: al boot tornano quelle di prima. Usa saveconf.}"
+	pending=0
+fi
+
 if [ -s "$saved" ] && ! systemctl is-enabled --quiet "$service" 2>/dev/null ; then
 	color_text "red" "$service ${SAVE_BOOT_OFF:-è disattivato: al boot le regole salvate non si caricano. Usa saveconf.}"
 	pending=0
@@ -260,6 +265,7 @@ chmod 600 "$tmp" && mv "$tmp" "$saved" || return 1
 systemctl disable iptables-restore.service 2>/dev/null #lo creavano le versioni fino alla 24.9.2
 systemctl enable firewallo.service || return 1
 route_save || return 1
+sdwan_save || return 1
 color_text "green" "${SAVE_DONE:-Regole salvate in} $saved"
 }
 
@@ -481,4 +487,5 @@ else return 1 ; fi
 
 source "$(dirname "${BASH_SOURCE[0]}")/ips.lib"
 source "$(dirname "${BASH_SOURCE[0]}")/route.lib"
+source "$(dirname "${BASH_SOURCE[0]}")/sdwan.lib"
 source "$(dirname "${BASH_SOURCE[0]}")/geo.lib"

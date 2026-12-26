@@ -42,6 +42,10 @@ The release notes on GitHub are taken from here.
   `geo on` and then once a month. The menu asks for the country when you add a rule, open a port or
   forward one: `firewallo-ctl nat dnat ens19 tcp 443 10.40.40.10 from geo:IT` works for NAT too.
   The menu wizard for filter rules now writes them with `firewallo-ctl add`: IPv6 too, checked by nft before being written. A country is an estimate and easy to get around: it is not a protection by itself.
+- **SD-WAN**, off until `firewallo-ctl sdwan failover`: two or more internet lines, each checked every 5 seconds with a ping sent out of that
+  line. If the main one stops answering (about 20 seconds, at once if the interface goes down) the new connections use the next one, and go
+  back when it has been working for about 25 seconds. A connection stays on its line, and the answers leave from the line the
+  request came in. The default route of the system is never changed. IPv4 only. Part of apply, confirm, save and of the versions.
 - **Static routes**: `firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254`, then `apply`. They are part of apply, confirm, save and of
   the versions: without a confirm the previous routes come back. They return by themselves when an interface goes down and up.
   Routes of the system, DHCP and VPNs are never touched. Your script `route/firewallo.route` still runs at every start.

@@ -1,0 +1,65 @@
+#!/bin/bash
+# firewallo-sdwan.service: controlla le linee internet dell'SD-WAN e sposta il traffico su quella che funziona.
+# Un ping per ogni indirizzo di controllo, ogni 5 secondi, fatto uscire dalla linea: basta una risposta. Una linea è giù dopo 3 giri senza
+# risposta, circa 20 secondi (subito se l'interfaccia cade) e torna su dopo 5 giri buoni di fila, per non andare avanti e indietro.
+DIRCONF="/etc/firewallo"
+source "$DIRCONF/firewallo.conf"
+source /usr/share/firewallo/lib/firewallo.lib
+EVERY=${SDWAN_EVERY:-5} ; FAILS=${SDWAN_FAILS:-3} ; OKS=${SDWAN_OKS:-5} ; WAIT=${SDWAN_WAIT:-2}
+mkdir -p -m 700 "$APPLY_DIR"
+[ -e "$SDWAN_RUN" ] || cp "$SDWAN_SAVED" "$SDWAN_RUN" 2>/dev/null || : > "$SDWAN_RUN"
+TMP=$(mktemp -d) || exit 1
+trap 'rm -rf "$TMP"' EXIT
+declare -A state since ko ok
+# Dopo un riavvio del servizio si riparte da com'erano
+while IFS='|' read -r id name dev s t _ ; do [ "$id" = "" ] || { state["$id|$dev"]=$s ; since["$id|$dev"]=$t ; } ; done < <(cat "$SDWAN_STATE" 2>/dev/null)
+
+check () { # id interfaccia gateway controlli: ms della risposta più veloce in $TMP/id
+local c
+if [ "$(sdwan_default "$2" "$3")" = "" ] ; then echo no-link > "$TMP/$1" ; return ; fi
+for c in ${4//,/ } ; do
+	ping -n -c 1 -W "$WAIT" -m $(( $1 << 24 )) "$c" 2>/dev/null | sed -nE 's/.* time=([0-9.]+) ms.*/\1/p' &
+done > "$TMP/$1.new"
+wait
+sort -n "$TMP/$1.new" | head -1 > "$TMP/$1"
+}
+giro () {
+local id name dev via check k r s reason now pids=""
+now=$(date +%s)
+while IFS='|' read -r id name dev via check ; do check "$id" "$dev" "$via" "$check" & pids="$pids $!" ; done < "$SDWAN_RUN"
+wait $pids
+while IFS='|' read -r id name dev via check ; do
+	k="$id|$dev" ; r=$(cat "$TMP/$id" 2>/dev/null) ; s=${state[$k]} ; reason=""
+	case "$r" in
+		no-link) ok[$k]=0 ; [ "$s" = down ] || reason="the interface has no address or no gateway" ;;
+		"") ok[$k]=0 ; ko[$k]=$(( ${ko[$k]:-0} + 1 ))
+			[ "$s" = down ] || { [ "$s" != "" ] && [ ${ko[$k]} -lt $FAILS ] ; } || reason="no answer from $check" ;;
+		*) ko[$k]=0 ; ok[$k]=$(( ${ok[$k]:-0} + 1 ))
+			if [ "$s" = "" ] || { [ "$s" = down ] && [ ${ok[$k]} -ge $OKS ] ; } ; then state[$k]=up ; since[$k]=$now ; echo "line $name ($dev): up" ; fi ;;
+	esac
+	if [ "$reason" != "" ] ; then
+		state[$k]=down ; since[$k]=$now ; caduta="$caduta $id" ; echo "line $name ($dev): down, $reason"
+	fi
+	[ "$r" != no-link ] || r=""
+	echo "$id|$name|$dev|${state[$k]}|${since[$k]}|$r"
+done < "$SDWAN_RUN" > "$TMP/state"
+}
+last="" ; errors=""
+while [ -s "$SDWAN_RUN" ] ; do
+	[ -e "$TMP/go" ] || { sdwan_sync 2>/dev/null ; touch "$TMP/go" ; } #senza tabelle i primi ping non uscirebbero
+	caduta="" ; giro
+	grep '^line ' "$TMP/state" ; sed -i '/^line /d' "$TMP/state"
+	cp "$TMP/state" "$SDWAN_STATE.new" && mv "$SDWAN_STATE.new" "$SDWAN_STATE"
+	now=$(sdwan_sync 2>&1)
+	[ "$now" = "$errors" ] || { [ "$now" = "" ] || echo "$now" ; errors=$now ; }
+	# Prima si cambia linea, poi si chiudono le connessioni di quella caduta: quelle nuove trovano già la strada giusta
+	for id in $caduta ; do sdwan_kill "$id" ; done
+	active=$(sdwan_active)
+	[ "$active" = "$last" ] || { echo "traffic on ${active:-no line}" ; last=$active ; }
+	read -r -t "$EVERY" _ ; rc=$?
+	#0: un'interfaccia è cambiata, più di 128: è passato il tempo, altro: ip monitor è finito
+	[ $rc = 0 ] || [ $rc -gt 128 ] || exit 1
+	while read -r -t 0.3 _ ; do : ; done
+done < <(exec ip monitor link address)
+sdwan_sync
+rm -f "$SDWAN_STATE"

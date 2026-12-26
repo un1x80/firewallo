@@ -131,6 +131,9 @@ firewallo-ctl geo on
 firewallo-ctl geo accept wan2fw from IT tcp dport 22     # rules by country (IP Geolocation by DB-IP, https://db-ip.com)
 firewallo-ctl geo block wan2fw from RU,CN
 firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254   # static route, then apply
+firewallo-ctl sdwan add fiber ppp0                       # internet lines: the first is the main one
+firewallo-ctl sdwan add backup ens22 via 192.168.0.254
+firewallo-ctl sdwan failover                             # move the traffic when a line fails, then apply
 firewallo-ctl conf set LANRANGE "10.0.0.0/24 10.1.0.0/24"
 firewallo-ctl apply      # load the rules: without a confirm within 60 seconds the previous ones come back
 firewallo-ctl confirm

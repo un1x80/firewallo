@@ -184,6 +184,25 @@ without a confirm the previous routes come back, together with the rules.
 keeps them for boot. firewallo\-route.service puts them back when an interface goes down and returns.
 Only the routes written here are touched, never those of the system, of DHCP or of a VPN: if one of those has the same
 network and the same metric it stays, and yours is reported as not active.
+.SS Internet lines (SD-WAN)
+.TP
+.B sdwan
+the lines, if they work and which one is used
+.TP
+.BR "sdwan add" " | " edit " \fIname interface\fR [" via " \fIgateway\fR] [" check " \fIaddress\fR,\fIaddress\fR] [" comment " \fItext\fR]"
+the interface must be one of WANIF. Without via: the gateway given by DHCP, or none for PPPoE. check: addresses to ping, one answer is enough
+.TP
+.BR "sdwan del" " \fIname\fR, " "sdwan move" " \fIname position\fR"
+the first line is the main one, the others are used in their order
+.TP
+.BR "sdwan failover" " | " "sdwan off"
+use the first line that works, or only the default route of the system (off by default). They need apply, like all the changes above
+.PP
+A line is down after 3 checks without an answer, about 20 seconds, or at once if its interface goes down; it is used again
+after 5 good ones. Connections stay on their line; when it fails they are closed, and the programs open them again on the other one.
+The answers to connections from the internet leave from the line they came in. Networks with their own route (LAN, VPN, static routes) are
+not touched. Only IPv4. It needs conntrack and iputils-ping. The lines are in /etc/firewallo/route/lines, the changes in
+journalctl -u firewallo-sdwan. The NAT is separate: LANRANGE already has it on every WAN interface, for other networks add it with nat masquerade
 .SS Flood limits
 Limits for the traffic that comes from the WAN, off until they are set. They also count pings and connections already open,
 not the replies to connections opened from the inside.

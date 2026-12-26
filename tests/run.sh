@@ -796,6 +796,136 @@ check "tutte tolte: quelle del sistema restano" bash -c "[ ! -s '$C/finite' ] &&
 check "write routes: scrive, e rifiuta una riga sbagliata" bash -c "grep -q '\"ok\":true' '$C/write.json' && [ \"\$(tail -1 '$C/no.rc')\" = 1 ]"
 check "regole non caricate: le rotte non cambiano" test ! -s "$C/rotto"
 
+# ---------- SD-WAN ----------
+echo "== SD-WAN"
+if ! PATH=$PATH:/usr/sbin command -v conntrack > /dev/null; then echo "  SALTATO: manca conntrack (apt install conntrack)"; else
+# Due provider: ognuno ha gli stessi indirizzi "di internet" e un server che risponde con il suo nome e l'indirizzo da cui arriva la connessione
+prepare sdwan; C=$W/sdwan; mkdir -p "$C/bin" "$C/run/firewallo" "$C/var/lib/firewallo"
+set_conf sdwan WANIF "w0 w1"; set_conf sdwan LANIF l0; set_conf sdwan DMZIF d0; set_conf sdwan VPNIF ""; set_conf sdwan LANRANGE 10.3.0.0/24
+printf '#!/bin/bash\nexit 0\n' > "$C/bin/systemd-run"
+cat > "$C/bin/systemctl" <<A
+#!/bin/bash
+echo "\$*" >> $C/chiamate
+case "\$*" in
+    "start --no-block firewallo-sdwan.service") kill -0 "\$(cat $C/pid 2>/dev/null)" 2>/dev/null || { SDWAN_EVERY=.3 SDWAN_WAIT=.5 setsid bash $C/usr/libexec/firewallo/firewallo-sdwan >> $C/servizio.out 2>&1 7>&- 8>&- 9>&- 62>&- 63>&- & echo \$! > $C/pid; } ;;
+    "stop firewallo-sdwan.service") kill "\$(cat $C/pid)" ;;
+    *is-active*sdwan*) kill -0 "\$(cat $C/pid 2>/dev/null)" 2>/dev/null ;;
+esac
+A
+chmod +x "$C"/bin/*; : > "$C/chiamate"
+cat > "$C/server.py" <<'P'
+import socket, sys, threading
+def uno(c, a):
+    try:
+        while c.recv(100): c.sendall(("%s %s\n" % (sys.argv[1], a[0])).encode())
+    except OSError: pass
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", int(sys.argv[2]))); s.listen(50)
+while True: c, a = s.accept(); threading.Thread(target=uno, args=(c, a), daemon=True).start()
+P
+cat > "$C/chiedi.py" <<'P'
+# chiedi.py indirizzo porta [sorgente]: una domanda. Con "lunga" al posto della porta: una connessione sola, una domanda per ogni riga in ingresso
+import socket, sys
+def apri(p):
+    s = socket.socket(); s.settimeout(1.5)
+    if len(sys.argv) > 3: s.bind((sys.argv[3], 0))
+    s.connect((sys.argv[1], p)); return s
+def domanda(s):
+    s.sendall(b"x"); return s.recv(100).decode().strip()
+if sys.argv[2] != "lunga":
+    try: print(domanda(apri(int(sys.argv[2]))))
+    except OSError as e: print("niente")
+else:
+    s = apri(80)
+    for r in sys.stdin:
+        try: print(r.strip(), domanda(s), flush=True)
+        except OSError: print(r.strip(), "chiusa", flush=True)
+P
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH:/usr/sbin:/sbin"
+F=etc/firewallo/route/lines
+ctl() { usr/sbin/firewallo-ctl "$@"; }
+no() { ctl "$@" >> no.out 2>&1; echo "$?" >> no.rc; }
+start() { bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; }
+dentro() { local p=$1; shift; nsenter -t $p -n "$@"; }
+lan() { dentro $L python3 -I chiedi.py 9.9.9.9 80; }
+fw() { python3 -I chiedi.py 9.9.9.9 80; }
+aspetta() { local i; for i in {1..40}; do [ "$(ctl --json sdwan | python3 -I -c 'import json,sys; print(" ".join(l["name"]+"="+l["state"]+("*" if l["active"] else "") for l in json.load(sys.stdin)["lines"]))')" = "$1" ] && return; sleep .2; done; echo "mai: $1, ma: $(ctl sdwan | tail -2 | paste -sd/)" >> attese; [ $(wc -l < attese) -lt 3 ] || { kill $(jobs -p) $(cat pid); exit 1; }; }
+muto() { dentro $1 nft 'add table ip x; add chain ip x c { type filter hook input priority 0; policy drop; }'; }
+parla() { dentro $1 nft delete table ip x; }
+stato() { { ip -4 rule show; ip -4 route show table all | grep -v 'table local'; nft list ruleset | grep -i sdwan; } > "$1"; }
+unshare -n sleep 100 & AA=$!; unshare -n sleep 100 & BB=$!; unshare -n sleep 100 & L=$!; sleep .3; ip link set lo up
+echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv4/conf/all/rp_filter; echo 1 > /proc/sys/net/ipv4/conf/default/rp_filter
+ip link add w0 type veth peer name e netns $AA; ip link add w1 type veth peer name e netns $BB; ip link add l0 type veth peer name e netns $L
+ip addr add 10.1.0.2/24 dev w0; ip addr add 10.2.0.2/24 dev w1; ip addr add 10.3.0.1/24 dev l0; for i in w0 w1 l0; do ip link set $i up; done
+for k in "$AA 10.1.0.1" "$BB 10.2.0.1"; do set -- $k; dentro $1 sh -c "ip link set lo up; ip addr add $2/24 dev e; ip link set e up; ip link add net0 type dummy; ip link set net0 up; for i in 1.1.1.1 8.8.8.8 9.9.9.9 4.4.4.4; do ip addr add \$i/32 dev net0; done; ip route add default via ${2%1}2"; done
+dentro $L sh -c 'ip link set lo up; ip addr add 10.3.0.2/24 dev e; ip link set e up; ip route add default via 10.3.0.1'
+dentro $AA python3 -I server.py A 80 & dentro $BB python3 -I server.py B 80 & dentro $L python3 -I server.py LAN 8080 & python3 -I server.py FW 22 &
+ip route add default via 10.1.0.1 proto dhcp
+sed -i 's/^TCPPORT=.*/TCPPORT="22"/' etc/firewallo/filter/wan2fw; ctl add wan2lan tcp 8080 > /dev/null; for i in w0 w1; do ctl nat dnat $i tcp 8080 10.3.0.2 > /dev/null; done; sed -i 's/^TCPPORT=.*/TCPPORT="80"/' etc/firewallo/filter/lan2wan etc/firewallo/filter/fw2wan
+start; sleep .3; stato spento; grep -c sdwan chiamate > spento.n; lan > spento.lan; ctl --json sdwan > spento.json
+no sdwan failover; no sdwan add 1a w0; no sdwan add a l0; no sdwan add a w0 via fd00::1; no sdwan add a w0 via 10.1.0.1/24; no sdwan add a w0 check 1.1.1.1,x; no sdwan add 'a;id' w0; no sdwan add a; no sdwan del a; no sdwan pippo; cmp $F "$OLDF" && echo intatto > intatto
+ctl --json sdwan add fibra w0 comment "la principale" > add.json; no sdwan failover; no sdwan add fibra w1; no sdwan add altra w0; ctl sdwan add riserva w1 via 10.2.0.1 check 4.4.4.4 > /dev/null; ctl --json sdwan failover > acceso.json; ctl --json sdwan > attesa.json
+ctl --json apply > apply.json; aspetta "fibra=up* riserva=up"; ctl rollback > /dev/null; sleep .6; stato tornato; cat chiamate > chiamate_tornato
+ctl apply > /dev/null; ctl confirm > /dev/null; ctl --json status > nonsalvate.json; ctl save > /dev/null 2>&1; aspetta "fibra=up* riserva=up"; ctl --json sdwan > su.json; ctl --json status > su_status.json; cp chiamate chiamate_save
+lan > su.lan; fw > su.fw
+# chi arriva dalla riserva riceve la risposta dalla riserva, anche se internet passa dalla fibra: servizio del firewall e porta girata in LAN
+dentro $BB python3 -I chiedi.py 10.2.0.2 22 4.4.4.4 > entra.fw; dentro $BB python3 -I chiedi.py 10.2.0.2 8080 4.4.4.4 > entra.lan; dentro $AA python3 -I chiedi.py 10.1.0.2 8080 4.4.4.4 > entra.a
+mkfifo righe; dentro $L python3 -I chiedi.py 9.9.9.9 lunga < righe > lunga & exec 5> righe; echo prima >&5; sleep .3
+# la fibra non risponde più, ma il cavo è su
+s=$(date +%s%N); muto $AA; aspetta "fibra=down riserva=up*"; echo "$(( ($(date +%s%N)-s)/1000000 ))" > ms; lan > giu.lan; fw > giu.fw; ctl --json status > giu_status.json; conntrack -L -m 16777216/251658240 2>/dev/null | grep -c 9.9.9.9 > giu.ct
+echo dopo >&5; sleep .3; exec 5>&-; ip -4 route show default > giu.default
+exec 6> >(dentro $L python3 -I chiedi.py 9.9.9.9 lunga > lunga2); echo prima >&6; sleep .3
+parla $AA; sleep .5; ctl --json sdwan > subito.json; aspetta "fibra=up* riserva=up"; lan > ripresa.lan; echo dopo >&6; sleep .3; exec 6>&-
+# cavo staccato: subito
+ip link set w0 down; aspetta "fibra=down riserva=up*"; lan > cavo.lan; muto $BB; aspetta "fibra=down riserva=down*"; lan > tutte.lan; ctl --json status > tutte_status.json
+parla $BB; ip link set w0 up; ip route add default via 10.1.0.1 proto dhcp; aspetta "fibra=up* riserva=up"; lan > cavo_su.lan
+# riavvio della macchina: regole salvate e servizio
+kill $(cat pid); sleep .3; for i in $(ip -4 rule show | sed -nE 's/^(71..):.*/\1/p'); do ip -4 rule del pref $i; done; ip -4 route flush proto 71; for i in 7100 7101 7102; do ip -4 route flush table $i 2>/dev/null; done
+nft flush ruleset; rm -rf run/firewallo; mkdir -p run; bash usr/libexec/firewallo/firewallo-boot; systemctl start --no-block firewallo-sdwan.service; aspetta "fibra=up* riserva=up"; lan > avvio.lan; dentro $BB python3 -I chiedi.py 10.2.0.2 8080 4.4.4.4 >> avvio.lan
+# la riserva diventa la principale, poi una riga sbagliata, poi una linea sola, poi spento
+no sdwan move riserva 3; no sdwan move boh 1; ctl sdwan move riserva 1 > /dev/null; ctl apply > /dev/null; ctl confirm > /dev/null; aspetta "riserva=up* fibra=up"; lan > scambio.lan; cp run/firewallo/sdwan scambio.run; cat $F > scambio.file
+ctl sdwan edit fibra w0 via 10.1.0.1 check 9.9.9.9 comment nuova > /dev/null; echo 'storta l0' >> $F; ctl --json apply > storta.json; ctl --json sdwan > storta_elenco.json; ctl sdwan del storta > /dev/null; ctl rollback > /dev/null
+echo 'x w0' > n; no write lines $(md5sum < $F | cut -d' ' -f1) $(echo 'x l0' | base64 -w0); ctl --json write lines $(md5sum < $F | cut -d' ' -f1) $(base64 -w0 $F) > write.json
+ctl sdwan off > /dev/null; ctl apply > /dev/null; ctl confirm > /dev/null; sleep .8; stato fine; lan > fine.lan; ctl save > /dev/null 2>&1; [ -e var/lib/firewallo/sdwan ]; echo $? > fine.rc; kill -0 $(cat pid) 2>/dev/null; echo $? >> fine.rc
+kill $(jobs -p) $(cat pid) 2> /dev/null
+A
+( cd "$C" && OLDF=$REPO/etc/firewallo/route/lines timeout -k 3 100 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
+json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not ($2))" "$C/$1"; }
+e() { check "$1" grep -qx "$3" "$C/$2"; }
+check "spento di fabbrica: nessuna regola, nessun servizio" bash -c "grep -qx 0 '$C/spento.n' && ! grep -qi 'sdwan\|^71' '$C/spento' && grep -q '\"mode\":\"off\"' '$C/spento.json'"
+check "comandi sbagliati: rifiutati, file intatto" bash -c "[ \"\$(head -10 '$C/no.rc' | tr -d '\n')\" = 1222222212 ] && [ -s '$C/intatto' ]"
+check "una linea sola, nome o interfaccia già usati: rifiutati" bash -c "[ \"\$(sed -n 11,13p '$C/no.rc' | tr -d '\n')\" = 111 ]"
+check "prima di apply: scritte ma non caricate" json attesa.json 'd["mode"]=="failover" and not d["loaded"] and [(l["name"],l["via"],l["check"],l["loaded"]) for l in d["lines"]]==[("fibra","",["1.1.1.1","8.8.8.8"],False),("riserva","10.2.0.1",["4.4.4.4"],False)] and d["lines"][0]["comment"]=="la principale"'
+check "ogni attesa è arrivata allo stato giusto" test ! -e "$C/attese"
+[ ! -e "$C/attese" ] || cat "$C/attese"
+check "apply: niente saltato" json apply.json 'd["ok"] and d["skipped"]==[]'
+check "rollback: tutto come prima, servizio fermo" bash -c "cmp '$C/spento' '$C/tornato' && grep -q '^stop firewallo-sdwan' '$C/chiamate_tornato'"
+check "status: dice che non sono salvate, dopo save no" bash -c "grep -q 'SD-WAN' '$C/nonsalvate.json' && ! grep -q 'SD-WAN\|firewallo-sdwan' '$C/su_status.json' && grep -q 'enable firewallo-sdwan.service' '$C/chiamate_save'"
+check "stato delle linee: tempo di risposta, quale è in uso" json su.json 'd["running"] and [(l["state"],l["active"],l["ms"]>=0,l["since"]>1e9) for l in d["lines"]]==[("up",True,True,True),("up",False,True,True)]'
+e "tutte e due su: la LAN esce dalla prima, con il suo indirizzo" su.lan 'A 10.1.0.2'
+e "tutte e due su: anche il firewall" su.fw 'A 10.1.0.2'
+e "entra dalla riserva verso il firewall: la risposta torna dalla riserva" entra.fw 'FW 4.4.4.4'
+e "entra dalla riserva verso un server interno" entra.lan 'LAN 4.4.4.4'
+e "entra dalla principale verso un server interno" entra.a 'LAN 4.4.4.4'
+e "la prima non risponde: la LAN passa alla riserva" giu.lan 'B 10.2.0.2'
+e "la prima non risponde: anche il firewall" giu.fw 'B 10.2.0.2'
+check "connessioni della linea caduta chiuse" bash -c "grep -qx 0 '$C/giu.ct' && grep -qx 'prima A 10.1.0.2' '$C/lunga' && grep -qx 'dopo chiusa' '$C/lunga'"
+e "la rotta di default del sistema non cambia" giu.default 'default via 10.1.0.1 dev w0 proto dhcp *'
+check "status: linea giù e internet dalla riserva" json giu_status.json 'any(m["level"]=="error" and "fibra" in m["text"] for m in d["messages"]) and any(m["level"]=="warning" and "riserva" in m["text"] for m in d["messages"])'
+check "la prima torna: non subito" json subito.json 'd["lines"][1]["active"]'
+e "la prima torna: le connessioni nuove la usano" ripresa.lan 'A 10.1.0.2'
+check "la prima torna: chi era sulla riserva ci resta" bash -c "grep -qx 'prima B 10.2.0.2' '$C/lunga2' && grep -qx 'dopo B 10.2.0.2' '$C/lunga2'"
+e "cavo staccato: riserva" cavo.lan 'B 10.2.0.2'
+e "tutte giù: si resta sull'unica con una rotta" tutte.lan 'niente'
+check "tutte giù: status le elenca" json tutte_status.json 'any(m["level"]=="error" and "fibra, riserva" in m["text"] for m in d["messages"])'
+e "cavo riattaccato: di nuovo la prima" cavo_su.lan 'A 10.1.0.2'
+check "avvio della macchina: linee e risposte dalla linea giusta" bash -c "[ \"\$(paste -sd' ' '$C/avvio.lan')\" = 'A 10.1.0.2 LAN 4.4.4.4' ]"
+check "move: la riserva diventa la prima, i numeri interni restano" bash -c "grep -qx 'B 10.2.0.2' '$C/scambio.lan' && [ \"\$(cut -d'|' -f1,2 '$C/scambio.run' | paste -sd' ')\" = '2|riserva 1|fibra' ] && [ \$(grep -c '^#' '$C/scambio.file') = \$(grep -c '^#' '$REPO/etc/firewallo/route/lines') ]"
+check "riga sbagliata a mano: saltata e detta, le altre vanno" bash -c "grep -q 'WRONG LINE SKIPPED: storta l0' '$C/storta.json' && grep -q '\"error\":\"l0 is not in WANIF\"' '$C/storta_elenco.json'"
+check "write lines: scrive, e rifiuta una riga sbagliata" bash -c "[ \"\$(tail -3 '$C/no.rc' | tr -d '\n')\" = 211 ] && grep -q '\"ok\":true' '$C/write.json'"
+check "off: tutto come prima, servizio fermo, niente al boot" bash -c "cmp '$C/spento' '$C/fine' && [ \"\$(tr -d '\n' < '$C/fine.rc')\" = 11 ] && grep -qx 'A 10.1.0.2' '$C/fine.lan'"
+fi
+
 # ---------- Paesi ----------
 echo "== Regole per paese"
 # La rete WAN w1 ha un indirizzo "italiano", uno "russo" e uno "francese"; il file scaricato è finto

@@ -1,0 +1,14 @@
+[Unit]
+Description=Internet lines of Firewallo (SD-WAN)
+Documentation=man:firewallo-ctl(8)
+After=firewallo.service network.target
+RequiresMountsFor=/var/lib/firewallo /usr
+
+# Stopping it leaves the traffic on the line in use
+[Service]
+ExecStart=/usr/libexec/firewallo/firewallo-sdwan
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

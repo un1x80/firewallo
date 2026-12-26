@@ -18,7 +18,9 @@ Depends: iproute2,
          procps,
          ${misc:Depends}
 Recommends: ca-certificates,
+            conntrack,
             curl | wget,
+            iputils-ping,
             python3,
             suricata,
             suricata-update

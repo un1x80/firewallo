@@ -332,6 +332,7 @@ esegui $DIRBIN/nat/set.nat
 
 #Setup rules in nat and mangle tables
 esegui $DIRCONF/mangle/firewallo.mangle
+sdwan_rules
 esegui $DIRCONF/nat/firewallo.nat
 
 #Setup dpi suricata rules
@@ -600,6 +601,7 @@ geo_service $(grep -qE '^add set [a-z]+ [a-z]+ geo[46]_' $FILEREGOLE && echo yes
 rm -f $FILEREGOLE
 #Rotte statiche: dopo le regole, se queste non si caricano non cambia niente
 route_load
+sdwan_load
 echo "Firewall setting are finish...                                  ...OK"
 }
 
@@ -652,7 +654,7 @@ ERRORI=$(mktemp)
 trap 'rm -f "$ERRORI"' EXIT
 
 #start, stop e reset dal menù valgono come scelta definitiva: le regole di prima di "firewallo-ctl apply" non tornano più
-[ "$FIREWALLO_APPLY" = yes ] || case "$1" in start|stop|reset) rm -f "$APPLY_PREV" "$ROUTE_PREV" ;; esac
+[ "$FIREWALLO_APPLY" = yes ] || case "$1" in start|stop|reset) rm -f "$APPLY_PREV" "$ROUTE_PREV" "$SDWAN_PREV" ;; esac
 
 case "$1" in
    'start')

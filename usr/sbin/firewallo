@@ -154,6 +154,31 @@ while : ; do
 done
 }
 
+#Linee internet: lo stato in cima, poi gli stessi comandi di firewallo-ctl
+sdwan () {
+local opt words PS3="sdwan: " altro
+while : ; do
+	SDWAN="" ; source $DIRCONF/firewallo.conf
+	echo ; firewallo-ctl sdwan
+	altro=failover ; ! sdwan_on || altro=off
+	select opt in "$altro" "add" "del" "move" "edit" "exit" ; do
+		case "$opt" in
+			failover|off) firewallo-ctl sdwan $opt ;;
+			add) read -r -p "${SDWAN_ASK_ADD:-Nome, interfaccia e gateway (es. riserva ens22 via 192.168.0.254):} " words
+				set -f ; firewallo-ctl sdwan add $words ; set +f ;;
+			del) read -r -p "${SDWAN_ASK_DEL:-Nome della linea da togliere:} " words ; firewallo-ctl sdwan del "$words" ;;
+			move) read -r -p "${SDWAN_ASK_MOVE:-Nome e nuova posizione (es. riserva 1):} " words
+				set -f ; firewallo-ctl sdwan move $words ; set +f ;;
+			edit) $EDITOR "$SDWAN_FILE" ;;
+			exit) return ;;
+			*) continue ;;
+		esac
+		break
+	done
+	[ "$opt" != "" ] || return #input finito
+done
+}
+
 #Funzione di start di Firewallo
 start () {
 check_process_firewallo || exit 1 ;
@@ -569,7 +594,7 @@ dpi_status
 ips_status
 
 #Opzioni del menu
-MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions geo exit"
+MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions geo sdwan exit"
 select opt in $MENU ; do 
 	if [ "$opt" = "networking" ] ; then
 		networking ;  main
@@ -595,6 +620,8 @@ select opt in $MENU ; do
         route ; main
 	elif [ "$opt" = "geo" ] ; then
         geo ; main
+	elif [ "$opt" = "sdwan" ] ; then
+        sdwan ; main
 	elif [ "$opt" = "status" ] ; then
         status ; main
 	elif [ "$opt" = "rulesview" ] ; then
