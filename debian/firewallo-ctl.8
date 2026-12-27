@@ -42,11 +42,23 @@ The files are read, not executed
 .BR port " " add | del " \fIzone\fR " tcp | udp " \fIport\fR"
 open or close a port for everybody, in TCPPORT or UDPPORT
 .TP
-.BR add " \fIzone\fR " tcp | udp " \fIport\fR [" from " \fIaddress\fR] [" to " \fIaddress\fR] [" sport " \fIport\fR] [" comment " \fItext\fR] [" log "] [" accept | drop | reject ]
+.BR add " \fIzone\fR " tcp | udp " \fIport\fR [" from " \fIaddress\fR] [" to " \fIaddress\fR] [" sport " \fIport\fR] [" comment " \fItext\fR] [" log "] [" ips " " on | off "] [" sdwan " \fIprofile\fR|\fIline\fR [" only "]] [" accept | drop | reject ]
 write a rule, after checking it with nft.
 .I port
 is a number, a range like 8000\-8010, or any. Without addresses the rule applies to IPv4 and IPv6.
 Without an action it accepts the traffic
+.IP
+.B ips on
+sends the connections of this rule to the IPS, and
+.B ips off
+leaves them out, whatever the zone says; while the IPS is off they do nothing. Traffic covered by a rule on sites and apps is inspected anyway.
+.B sdwan
+sends them to an SD\-WAN profile or line, before the SD\-WAN rules; with
+.B only
+they are refused while it does not work. Only for rules from lan, dmz and vpns to wan, and only for IPv4.
+The same words can be used in
+.BR "add rule" ,
+before the action
 .TP
 .BR add " \fIzone\fR " rule " \fItext\fR"
 write any nftables rule, for example

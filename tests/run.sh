@@ -1055,6 +1055,70 @@ check "riga sbagliata a mano: saltata e detta" bash -c "grep -q 'fantasma in lan
 check "write: rifiuta una regola sbagliata e una linea tolta ma usata" bash -c "[ \"\$(tail -2 '$C/no.rc' | tr -d '\n')\" = 11 ] && grep -q '\"ok\":true' '$C/write.json'"
 check "wizard: profilo con i limiti e regola con il paese" bash -c "grep -qx 'video jitter fibra,riserva max-latency 150 max-jitter 30 # riunioni' '$C/wiz' && grep -qx 'video in lan from 10.3.0.0/24 to geo:US udp 5060,10000:20000 only' '$C/wiz'"
 check "off: niente resta" bash -c "! grep -qE '^71|unreachable|sdwan|SDWAN' '$C/fine'"
+
+echo "== SD-WAN: linea scelta nelle regole del firewall"
+prepare sdwan3; D=$W/sdwan3; mkdir -p "$D/run/firewallo" "$D/var/lib/firewallo/geo/4" "$D/var/lib/firewallo/geo/6"; cp -r "$W/sdwan2/bin" "$W/sdwan/server.py" "$W/sdwan/chiedi.py" "$D/"; sed -i "s|$W/sdwan2|$D|g; s|$W/sdwan/|$D/|g" "$D"/bin/*
+for i in WANIF:"w0 w1" LANIF:l0 DMZIF:d0 VPNIF: LANRANGE:10.3.0.0/16; do set_conf sdwan3 ${i%%:*} "${i#*:}"; done; echo 'GEOIP="yes"' >> "$D/etc/firewallo/firewallo.conf"
+echo 9.9.9.0-9.9.9.255 > "$D/var/lib/firewallo/geo/4/US"; date +%Y-%m > "$D/var/lib/firewallo/geo/month"
+{ sed '/^start; sleep .3; stato spento/,$d' "$W/sdwan/prova.sh"; cat <<'A'; } > "$D/prova.sh"
+dentro $AA python3 -I server.py A 81 & dentro $BB python3 -I server.py B 81 &
+# una DMZ: chi ci va non deve cambiare strada
+unshare -n sleep 100 & DD=$!; sleep .2; ip link add d0 type veth peer name e netns $DD; ip addr add 10.4.0.1/24 dev d0; ip link set d0 up
+dentro $DD sh -c 'ip link set lo up; ip addr add 10.4.0.2/24 dev e; ip link set e up; ip route add default via 10.4.0.1'; dentro $DD python3 -I server.py D 81 &
+sed -i 's/^TCPPORT=.*/TCPPORT="81"/' etc/firewallo/filter/lan2dmz
+dentro $L sh -c 'ip addr add 10.3.0.3/32 dev e; ip addr add 10.3.0.4/32 dev e'
+da() { dentro $L python3 -I chiedi.py ${3:-9.9.9.9} $1 10.3.0.$2 | cut -c1; } # porta ultimo-numero [indirizzo]: A, B, D o n
+giro() { echo "$(da 81 2)$(da 81 3)$(da 80 2)$(da 80 4)$(da 81 2 10.4.0.2)" > "$1"; }
+vai() { ctl --json apply > apply.json; ctl confirm > /dev/null; sleep .6; }
+Z=etc/firewallo/filter/lan2wan; echo "10 10 10 10 10" > m1; cp m1 m2
+no add lan2wan tcp 81 sdwan riserva
+ctl sdwan add fibra w0 > /dev/null; ctl sdwan add riserva w1 via 10.2.0.1 > /dev/null; ctl sdwan failover > /dev/null; ctl sdwan rule add riserva from 10.3.0.4 > /dev/null
+vai; aspetta "fibra=up* riserva=up"; giro t0; nft list table ip mangle > senza; cp $Z z0
+no add lan2wan tcp 81 sdwan boh; no add lan2wan tcp 81 sdwan riserva drop; no add wan2lan tcp 81 sdwan riserva; no add lan2wan tcp 81 from fd00::1 sdwan riserva; no add lan2wan tcp 81 sdwan; no add lan2wan tcp 81 ips forse
+no add lan2wan rule 'oifname "w0" tcp dport 81 sdwan riserva accept'; no add lan2wan rule 'tcp dport 81 sdwan riserva jump stato'; no add lan2wan rule 'tcp dport 81 sdwan ris;erva accept'; no add lan2wan rule 'tcp dport 81 ips on drop'; no add lan2wan rule 'tcp dport 81 ips on ips off accept'
+cmp $Z z0 && echo si > intatto
+# la prima che corrisponde vince: .3 si ferma alla prima, senza linea; .4 ha una regola SD-WAN, ma sulla 80 conta quella del firewall
+ctl add lan2wan tcp 81 from 10.3.0.3 comment "ips on sdwan riserva" > /dev/null; ctl --json add lan2wan tcp 81 sdwan riserva log comment "voce" > add.json; ctl add lan2wan tcp 80 from 10.3.0.4 sdwan fibra > /dev/null
+ctl add lan2wan rule 'ip6 saddr fd00::1 tcp dport 82 accept' > /dev/null; ctl add lan2wan rule 'limit rate 5/second udp dport 99 log prefix "x " flags all counter accept' > /dev/null; ctl move lan2wan 5 1 > /dev/null; ctl move lan2wan 5 1 > /dev/null
+vai; cp apply.json apply1.json; giro t1; nft list table ip mangle > mangle; nft list chain inet filter lan2wan > filtro; ctl --json sdwan > sdwan.json
+ctl save > /dev/null 2>&1; ctl --json status > salvata.json
+# un'altra linea non si può togliere finché una regola la usa
+ctl sdwan rule del 1 > /dev/null; ctl sdwan add terza w9 > /dev/null 2>&1; no sdwan del riserva
+# un paese, un profilo e only
+ctl sdwan profile add voce first riserva,fibra > /dev/null; ctl edit lan2wan 4 tcp 81 to geo:US sdwan voce only > /dev/null; no sdwan profile del voce; ctl edit lan2wan 5 tcp 80 from 10.3.0.4 sdwan riserva only > /dev/null
+vai; cp apply.json apply2.json; giro t2; nft -t list table ip mangle > paese
+# riserva giù: only rifiuta, il profilo passa alla fibra
+echo "- - - - -" > m2; aspetta "fibra=up* riserva=down"; sleep .5; giro t3; echo "10 10 10 10 10" > m2; aspetta "fibra=up* riserva=up"
+# avvio della macchina con quelle salvate all'inizio
+kill $(cat pid); sleep .3; for i in $(ip -4 rule show | sed -nE 's/^(71..):.*/\1/p'); do ip -4 rule del pref $i; ip -4 route flush table $i 2>/dev/null; done
+nft flush ruleset; rm -rf run/firewallo; mkdir -p run; bash usr/libexec/firewallo/firewallo-boot; systemctl start --no-block firewallo-sdwan.service; aspetta "fibra=up* riserva=up"; sleep .5; giro t4
+# nome sbagliato a mano: la regola vale senza linea, con only non vale
+sed -i 's/sdwan voce only/sdwan fantasma/; s/sdwan riserva only/sdwan fantasma only/; s/TCPPORT=.*/TCPPORT=""/' $Z; vai; cp apply.json storta.json; giro t5
+ctl sdwan off > /dev/null; sed -i 's/sdwan fantasma/sdwan riserva/' $Z; start; sleep .8; giro t6; nft list ruleset | grep -v 'comment "ips on' | grep -i 'sdwan' > fine
+kill $(jobs -p) $(cat pid) 2> /dev/null
+A
+( cd "$D" && OLDF=$REPO/etc/firewallo/route/lines timeout -k 3 100 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$D/out" 2>&1
+C=$D
+check "ogni attesa è arrivata allo stato giusto" test ! -e "$C/attese"
+[ ! -e "$C/attese" ] || cat "$C/attese"
+check "scelte sbagliate: rifiutate, file intatto" bash -c "[ \"\$(tr -d '\n' < '$C/no.rc')\" = 11221221122111 ] && [ -s '$C/intatto' ] || { tr '\n' ' ' < '$C/no.rc'; cat '$C/no.out'; false; } >&2"
+e "senza scelte: la principale, e le regole SD-WAN (la 81 è chiusa)" t0 nnABD
+check "senza scelte: niente in più" bash -c "! grep -q 'sdwan_lan2wan' '$C/senza'"
+e "la linea della regola, la prima che corrisponde vince, la DMZ non cambia strada" t1 BAAAD
+check "apply: niente saltato" json apply1.json 'd["ok"] and d["skipped"]==[]'
+check "scritta nel file come si legge" json add.json 'd["text"]=="tcp dport 81 sdwan riserva log prefix \"lan2wan : voce \" counter accept comment \"voce\""'
+check "nel filtro la parola non resta, il commento sì" bash -c "! grep -q 'sdwan riserva l' '$C/filtro' && grep -q 'comment \"ips on sdwan riserva\"' '$C/filtro'"
+check "in mangle: IPv6 e limiti saltati, la fine senza linea non serve" bash -c "[ \$(sed -n '/chain sdwan_lan2wan/,/}/p' '$C/mangle' | grep -c dport) = 3 ]"
+check "sdwan: conta le regole che scelgono" json sdwan.json 'd["rules"]==2'
+check "salvata: status non vede differenze" bash -c "grep -q '\"saved\":true' '$C/salvata.json'"
+e "paese, profilo e only" t2 BAABD
+check "paese: il suo elenco anche in mangle, niente saltato" bash -c "grep -q 'set geo4_US' '$C/paese' && grep -q '\"skipped\":\[\]' '$C/apply2.json'"
+e "linea giù: only rifiuta, il profilo passa all'altra" t3 AAAnD
+e "avvio della macchina: le scelte salvate" t4 BAAAD
+check "nome sbagliato a mano: detto" bash -c "[ \$(grep -o 'fantasma' '$C/storta.json' | wc -l) -ge 2 ]"
+e "nome sbagliato a mano: vale senza linea, con only non vale" t5 AAnnD
+e "SD-WAN spento: le regole valgono, la linea è quella di sempre" t6 AAnAD
+check "SD-WAN spento: niente resta" bash -c "[ ! -s '$C/fine' ] || { cat '$C/fine'; false; } >&2"
 fi
 
 # ---------- Paesi ----------
@@ -1326,6 +1390,34 @@ g "Suricata fermo: il traffico passa" fermo 'wan2dmz:si wan2fw:si lan2wan:si dmz
 check "Suricata fermo: detto in status" json fermo.json 'any(m["level"]=="error" and m["text"].startswith("IPS") for m in d["messages"])'
 else
     echo "  (mancano suricata o ip: salto le prove IPS)"
+fi
+
+# ---------- IPS nelle regole ----------
+echo "== IPS scelto nelle regole del firewall"
+if command -v suricata >/dev/null && command -v ip >/dev/null; then
+D=$W/ips3; prepare ips3; for i in WANIF:v0 DMZIF:d0 LANIF:l0 VPNIF: LANRANGE:10.9.3.0/24 DMZRANGE:10.9.2.0/24; do set_conf ips3 ${i%%:*} "${i#*:}"; done
+sed -i '/^unix-command:/,/enabled:/ s/enabled: yes/enabled: no/' "$D/etc/firewallo/suricata/suricata.yaml"; : > "$D/etc/firewallo/suricata/block.rules"
+mkdir -p "$D/run" "$D/var/lib/firewallo" "$D/var/log/firewallo/suricata"; cp -r "$C/bin" "$C/firme.rules" "$C/web.py" "$C/chiedi.py" "$D/"; sed -i "s|$C/|$D/|g" "$D"/bin/*
+{ sed '/^start; nft list ruleset > spento/,$d' "$C/prova.sh"; cat <<'A'; } > "$D/prova.sh"
+giro() { echo "wan2dmz:$(da v 10.9.2.2 /grave$1) wan2fw:$(da v 10.9.1.1 /grave$1) lan2wan:$(da l 10.9.1.2 /uscita$1) dmz2wan:$(da d 10.9.1.2 /uscita$1)" > "giro_$1"; }
+for z in wan2dmz wan2fw lan2wan dmz2wan; do sed -i 's/^TCPPORT=.*/TCPPORT=""/' etc/firewallo/filter/$z; done
+ctl ips update > /dev/null; ctl add wan2dmz tcp 80 ips off > /dev/null; ctl add wan2fw tcp 80 ips on > /dev/null; ctl add lan2wan tcp 80 > /dev/null; ctl add dmz2wan tcp 80 ips on > /dev/null
+start; giro spento; nft list ruleset > spento
+# solo le regole, nessuna zona accesa; poi anche le zone, e la regola vince
+ctl --json ips block > block.json; start; nft list ruleset > regole; giro regole; ctl --json ips > ips.json; ctl ips > ips.txt
+ctl ips zone wan2dmz lan2wan on > /dev/null; start; giro zone
+ctl edit wan2dmz 1 tcp 80 > /dev/null; ctl edit wan2fw 1 tcp 80 > /dev/null; ctl edit dmz2wan 1 tcp 80 > /dev/null; start; giro tolte; nft list ruleset > tolte
+kill $(cat run/firewallo-suricata.pid) $(jobs -p) 2>/dev/null
+A
+( cd "$D" && timeout 110 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$D/out" 2>&1; C=$D
+g "IPS spento: le regole valgono e basta" spento 'wan2dmz:si wan2fw:si lan2wan:si dmz2wan:si'
+check "IPS spento: niente segni" bash -c "! grep -q '0x[12]0000000\|ips_input' '$C/spento'"
+g "solo le regole che lo chiedono, anche verso il firewall" regole 'wan2dmz:si wan2fw:no lan2wan:si dmz2wan:no'
+check "zone spente: nessuna segnata, e non viene detto che manca una zona" bash -c "! grep -q 'comment \"IPS ' '$C/regole' && ! grep -q 'zone wan2dmz' '$C/block.json'"
+check "ips: le regole che scelgono" bash -c "grep -q '\"rules\":3' '$C/ips.json' && grep -q '  off  wan2dmz: tcp dport 80 ips off' '$C/ips.txt'"
+g "zone accese: la regola vince sulla zona" zone 'wan2dmz:si wan2fw:no lan2wan:no dmz2wan:no'
+g "tolte le scelte: come dice la zona" tolte 'wan2dmz:no wan2fw:si lan2wan:no dmz2wan:si'
+check "tolte le scelte: niente resta" bash -c "! grep -q '0x10000000\|ips_input' '$C/tolte'"
 fi
 
 # ---------- Regole su siti e app ----------

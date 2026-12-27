@@ -8,6 +8,7 @@ IPS_IGNORE=${IPS_IGNORE:-/etc/firewallo/suricata/ips-ignore}
 IPS_TOOL=${IPS_TOOL:-/usr/libexec/firewallo/firewallo-ips}
 IPS_TIMER="firewallo-ips.timer"
 IPS_MARK="0x20000000"
+IPS_SKIP_MARK="0x10000000" #"ips off" in una regola: la zona non conta
 NFQUEUE_LIST=${NFQUEUE_LIST:-/proc/net/netfilter/nfnetlink_queue} #code collegate a un programma
 #Configurazione con cui è partito Suricata: se cambia non basta ricaricare le regole
 SURICATA_RUN=${SURICATA_RUN:-/run/firewallo-suricata.conf}
@@ -32,9 +33,14 @@ echo "${s:-inactive}"
 
 #Segna le connessioni nuove delle zone accese e manda a Suricata tutti i loro pacchetti. Come dpi_queue le catene vengono
 #dopo quelle del firewall (priority 10): ci arriva solo quello che è già stato accettato.
-ips_chains () {
-local z from to local_done=""
+#Una regola può scegliere per sé, con "ips on" o "ips off" (vedi rule.lib): le ha già messo il segno, per questo si chiama dopo i file delle zone.
+ips_chains () { # file con le regole raccolte
+local z from to local_done="" new="ct state new"
 ips_on || { [ "$IPS_MODE" = "" ] || [ "$IPS_MODE" = off ] || { echo "WRONG RULE SKIPPED: IPS_MODE=\"$IPS_MODE\"" >&2 ; echo "    Error: use alert or block" >&2 ; } ; return 0 ; }
+! grep -q "ct mark or $IPS_SKIP_MARK accept" "$1" || new="ct state new ct mark and $IPS_SKIP_MARK == 0"
+if grep -qE "^(add|insert) rule inet filter ([a-z]+2fw|fw2[a-z]+) .*ct mark or $IPS_MARK accept" "$1" ; then
+	local_done=yes ; ips_local
+fi
 for z in $IPS_ZONES ; do
 	if ! ips_zone_ok "$z" ; then
 		echo "WRONG RULE SKIPPED: IPS_ZONES=\"$IPS_ZONES\"" >&2 ; echo "    Error: unknown zone $z" >&2 ; continue
@@ -42,24 +48,26 @@ for z in $IPS_ZONES ; do
 	from=$(ips_if "${z%%2*}") ; to=$(ips_if "${z#*2}")
 	if [ "${z#*2}" = fw ] || [ "${z%%2*}" = fw ] ; then
 		if [ "$local_done" = "" ] ; then
-			local_done=yes
-			$NFT "add chain inet filter ips_input { type filter hook input priority 10; policy accept; }"
-			$NFT "add chain inet filter ips_output { type filter hook output priority 10; policy accept; }"
+			local_done=yes ; ips_local
 		fi
 		if [ "${z#*2}" = fw ] ; then
-			[ "$from" = "" ] || $NFT "add rule inet filter ips_input iifname { $from } ct state new ct mark set ct mark or $IPS_MARK counter comment \"IPS $z\""
+			[ "$from" = "" ] || $NFT "add rule inet filter ips_input iifname { $from } $new ct mark set ct mark or $IPS_MARK counter comment \"IPS $z\""
 		else
-			[ "$to" = "" ] || $NFT "add rule inet filter ips_output oifname { $to } ct state new ct mark set ct mark or $IPS_MARK counter comment \"IPS $z\""
+			[ "$to" = "" ] || $NFT "add rule inet filter ips_output oifname { $to } $new ct mark set ct mark or $IPS_MARK counter comment \"IPS $z\""
 		fi
 	else
 		[ "$from" = "" ] || [ "$to" = "" ] ||
-			$NFT "add rule inet filter dpi_queue iifname { $from } oifname { $to } ct state new ct mark set ct mark or $IPS_MARK counter comment \"IPS $z\""
+			$NFT "add rule inet filter dpi_queue iifname { $from } oifname { $to } $new ct mark set ct mark or $IPS_MARK counter comment \"IPS $z\""
 	fi
 done
 [ "$local_done" = "" ] || for z in ips_input ips_output ; do
 	$NFT "add rule inet filter $z ct mark and $IPS_MARK == $IPS_MARK counter queue num 0 bypass"
 done
 $NFT "add rule inet filter dpi_queue ct mark and $IPS_MARK == $IPS_MARK counter queue num 0 bypass"
+}
+ips_local () {
+$NFT "add chain inet filter ips_input { type filter hook input priority 10; policy accept; }"
+$NFT "add chain inet filter ips_output { type filter hook output priority 10; policy accept; }"
 }
 #Zone che il firewall acceso manda a Suricata: possono essere diverse dal file finché non si fa apply
 ips_loaded () {
@@ -79,7 +87,7 @@ local i
 
 #Serve la configurazione dell'IPS? Anche da spento, finché ci sono zone scelte o il firewall acceso ne manda ancora:
 #i blocchi dei siti devono restare legati alle reti del DPI
-ips_configured () { ips_on || [ "$IPS_ZONES" != "" ] || [ "$(ips_loaded)" != "" ] ; }
+ips_configured () { ips_on || [ "$IPS_ZONES" != "" ] || $NFT list chain inet filter dpi_queue 2>/dev/null | grep -q "$IPS_MARK" ; }
 
 #Scrive in $IPS_DIR/new le regole e il suricata.yaml da provare
 ips_build () {

@@ -130,6 +130,18 @@ else
 	while [[ "$regola" =~ ^(.*(rule|chain|set|map|element)[[:space:]]+)ip6?([[:space:]]+filter[[:space:]].*)$ ]] ; do
 		regola="${BASH_REMATCH[1]}inet${BASH_REMATCH[3]}"
 	done
+	#"ips on|off" e "sdwan nome": vedi rule.lib. Le condizioni di tutte le regole verso la WAN servono a sdwan_filter
+	if [[ "$regola" =~ ^(add|insert)[[:space:]]+rule[[:space:]]+inet[[:space:]]+filter[[:space:]]+([a-z]+2[a-z]+)[[:space:]]+(.*)$ ]] ; then
+		local verbo=${BASH_REMATCH[1]} catena=${BASH_REMATCH[2]} testo=${BASH_REMATCH[3]}
+		if rule_choices "$testo" ; then
+			testo=$R_TEXT ; rule_mark ; regola="$verbo rule inet filter $catena $R_TEXT"
+			#Con "only" il traffico non deve uscire da un'altra parte: se la linea non c'è la regola non si carica
+			if [ "$R_ONLY" != "" ] && sdwan_on && { [[ ! "$catena" =~ ^(lan|dmz|vpns)2wan$ ]] || ! grep -qE "^@?[0-9]+\|$R_LINE\|" "$SDWAN_RUN.new" 2>/dev/null ; } ; then
+				echo "WRONG RULE SKIPPED: $*"$'\n'"    Error: there is no profile or line called '$R_LINE'" >&2 ; return
+			fi
+		fi
+		[[ ! "$catena" =~ ^(lan|dmz|vpns)2wan$ ]] || printf '%s\t%s\t%s\t%s\t%s\n' "$catena" "$verbo" "$R_LINE" "$R_ONLY" "$(tr '\t\n' '  ' <<< "$testo")" >> $FILEREGOLE.linee
+	fi
 	#Un paese: una regola per IPv4 e una per IPv6, e i set con gli indirizzi (li riempie carica_regole)
 	if [[ "$regola" =~ $GEO_RE ]] && [[ "$regola" =~ rule[[:space:]]+(inet[[:space:]]+filter|ip[[:space:]]+(nat|mangle))[[:space:]] ]] ; then
 		local nome tabella="inet filter" solo=""
@@ -346,7 +358,6 @@ fi
 #La connessione si segna con ct mark: a Suricata vanno andata e risposte, altrimenti non legge il nome del sito.
 #Le regole di filter/dpi scritte dalle versioni precedenti continuano a funzionare.
 dpi_chains
-ips_chains
 if [ "$DEBUG" = "yes" ] ; then 
 $NFT "add rule inet filter stato ct state related,established 									log prefix \"ACCEPT state related-established:\"	counter accept"
 $NFT "add rule inet filter stato ct state related 												log prefix \"ACCEPT state related :\"          	counter accept"
@@ -588,6 +599,9 @@ if [ "$WARNING" != "" ] ; then
 fi
 esegui $DIRBIN/filter/set.filter "$DIRCONF/filter/$CAT0" "$DIRCONF/firewallo.conf" "$CAT0"
 done
+ips_chains $FILEREGOLE
+sdwan_filter $FILEREGOLE.linee
+rm -f $FILEREGOLE.linee
 ###LOG DROP BY POLICY
 $NFT "add rule inet filter INPUT $LOG_LIMIT log prefix \"INPUT_DROP : \" 	flags all"
 $NFT "add rule inet filter FORWARD $LOG_LIMIT log prefix \"FORWARD_DROP : \" 	flags all"

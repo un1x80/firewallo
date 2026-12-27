@@ -1,0 +1,83 @@
+#!/bin/bash
+#Scelte dentro una regola del firewall: "ips on|off" e "sdwan <profilo|linea> [only]". La carica firewallo.lib
+#Nei file si scrive "tcp dport 443 ips on sdwan riserva only counter accept". Al caricamento "ips" diventa un ct mark (vedi ips_chains), che vale
+#al posto della zona, e "sdwan" sparisce dal filtro: la linea la sceglie una regola in mangle con le stesse condizioni (vedi sdwan_filter).
+RULE_PRE='^(([^"]*"[^"]*")*[^"]*[[:space:]]|)' #fin qui le virgolette sono chiuse: un commento "ips on" non conta
+
+#Testo di una regola -> R_TEXT senza quelle parole, R_IPS, R_LINE, R_ONLY
+rule_choices () {
+R_TEXT=$1 ; R_IPS="" ; R_LINE="" ; R_ONLY=""
+if [[ "$R_TEXT" =~ ${RULE_PRE}ips[[:space:]]+(on|off)[[:space:]]+(.*)$ ]] ; then
+	R_IPS=${BASH_REMATCH[3]} ; R_TEXT="${BASH_REMATCH[1]}${BASH_REMATCH[4]}"
+fi
+if [[ "$R_TEXT" =~ ${RULE_PRE}sdwan[[:space:]]+([a-zA-Z][a-zA-Z0-9_-]{0,14})[[:space:]]+(only[[:space:]]+)?(.*)$ ]] ; then
+	R_LINE=${BASH_REMATCH[3]} ; R_ONLY=${BASH_REMATCH[4]:+only} ; R_TEXT="${BASH_REMATCH[1]}${BASH_REMATCH[5]}"
+fi
+[ "$R_IPS$R_LINE" != "" ]
+}
+#Mette in R_TEXT il segno per l'IPS, prima di accept
+rule_mark () {
+local m=$IPS_MARK
+[ "$R_IPS" != "" ] && ips_on || return 0
+[ $R_IPS = on ] || m=$IPS_SKIP_MARK
+[[ "$R_TEXT" =~ ${RULE_PRE}accept([[:space:]].*|)$ ]] || return 0
+R_TEXT="${BASH_REMATCH[1]}ct mark set ct mark or $m accept${BASH_REMATCH[3]}"
+}
+
+#Testo di una regola, senza "add rule ..." -> MATCH, solo le condizioni, per la tabella ip mangle; MATCH_VERDICT; MATCH_LIMIT se ha un limite.
+#MATCH_ERR se lì non si può scrivere
+rule_match () {
+local out
+MATCH="" ; MATCH_VERDICT="" ; MATCH_LIMIT="" ; MATCH_ERR=""
+out=$(awk '{
+	s = $0 ; n = 0
+	while (match(s, /"[^"]*"|[^ \t"]+/)) { t[++n] = substr(s, RSTART, RLENGTH) ; s = substr(s, RSTART + RLENGTH) }
+	for (i = 1 ; i <= n ; i++) {
+		w = t[i]
+		if (w ~ /^(accept|drop|reject|return)$/) { verdict = w ; break }
+		if (w ~ /^(jump|goto|queue|continue)$/) { err = "sdwan cannot be used with " w ; break }
+		if (w == "comment") { i++ ; continue }
+		if (w == "counter") { if (t[i+1] == "packets") i += 4 ; continue }
+		if (w == "log") {
+			while (t[i+1] ~ /^(prefix|level|flags|group|snaplen|queue-threshold)$/) i += (t[i+1] == "flags" && t[i+2] ~ /^(tcp|ip)$/) ? 3 : 2
+			continue
+		}
+		if (w == "limit" && t[i+1] == "rate") {
+			limite = "yes" ; i++ ; if (t[i+1] ~ /^(over|until)$/) i++ ; i++
+			if (t[i+1] == "burst") i += 3
+			continue
+		}
+		if (w ~ /^(oif|oifname|oifgroup|oiftype|rt|skuid|skgid|ip6|icmpv6)$/) { err = "sdwan cannot be used with " w ; break }
+		if (w == "mark" && t[i+1] == "set") { err = "sdwan cannot be used with mark set" ; break }
+		m = m (m == "" ? "" : " ") w
+	}
+	if (err == "" && verdict == "") err = "the rule decides nothing"
+	print verdict "|" limite "|" err "|" m ; exit
+}' <<< "$1")
+IFS='|' read -r MATCH_VERDICT MATCH_LIMIT MATCH_ERR MATCH <<< "$out"
+}
+#nft accetta la regola in mangle? -> altrimenti RULE_ERR. Si prova in una tabella a parte
+rule_mangle_ok () {
+local s
+RULE_ERR=""
+if [[ "$1" =~ $GEO_RE ]] ; then geo_expand "$1" 4 || { RULE_ERR=$GEO_ERR ; return 1 ; } ; else GEO_RULES=("$1") ; GEO_SETS="" ; fi
+RULE_ERR=$( {
+	printf 'add table ip firewallo_check\nadd chain ip firewallo_check c\n'
+	for s in $GEO_SETS ; do geo_set "$s" "ip firewallo_check" ; done
+	printf 'add rule ip firewallo_check c %s\n' "${GEO_RULES[@]}"
+} | command /usr/sbin/nft -c -f - 2>&1) && return 0
+RULE_ERR=$(grep -o 'Error: .*' <<< "$RULE_ERR" | head -1) ; RULE_ERR=${RULE_ERR#Error: }
+return 1
+}
+
+#Regole dei file che fanno una scelta: "zona|on oppure off|nome|only|testo"
+rule_chosen () {
+local f line
+for f in "$DIRCONF"/filter/*2* ; do
+	[[ "${f##*/}" =~ ^[a-z]+2[a-z]+$ ]] || continue
+	while IFS= read -r line ; do
+		line=${line//\\\"/\"} ; [[ "$line" =~ rule[[:space:]]+(inet|ip)[[:space:]]+filter[[:space:]]+[^[:space:]]+[[:space:]]+(.*)\"[[:space:]]*$ ]] || continue
+		line=${BASH_REMATCH[2]} ; rule_choices "$line" && echo "${f##*/}|$R_IPS|$R_LINE|$R_ONLY|$line"
+	done < <(grep -E '^[^#]*[[:space:]](ips|sdwan)[[:space:]]' "$f" 2>/dev/null)
+done
+}

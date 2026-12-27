@@ -120,6 +120,7 @@ firewallo-ctl edit lan2wan 3 tcp 8091 comment "new port"     # keeps its place
 firewallo-ctl move lan2wan 3 1                              # the first rule that matches wins
 firewallo-ctl del lan2wan 3
 firewallo-ctl add lan2wan rule "meta l4proto icmp accept"      # any nftables rule
+firewallo-ctl add lan2wan tcp 443 from 10.0.0.5 ips on sdwan backup   # checked by the IPS, on that internet line
 firewallo-ctl port add lan2fw tcp 8443
 firewallo-ctl nat dnat ppp0 tcp 443 10.40.40.10 comment "web"
 firewallo-ctl dos set syn-src=50/100 icmp-src=20         # flood limits from the WAN, off by default

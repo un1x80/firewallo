@@ -53,6 +53,10 @@ The release notes on GitHub are taken from here.
   lines to use and how to choose: the first that works, the best latency, jitter or loss, or balancing with weights, with limits (SLA)
   over which a line is not used. The rules send traffic to a profile or to a line, by zone, source, destination (also a country), port and
   DSCP: `firewallo-ctl sdwan profile add`, `sdwan rule add`, and a wizard in the `sdwan` menu.
+- **IPS and internet line inside a rule.** `firewallo-ctl add lan2wan tcp 443 from 10.0.0.5 ips on sdwan backup`: `ips on` checks those connections even if
+  their zone is not checked, `ips off` leaves them out even if it is; `sdwan` sends them to a line or a profile, and with `only` they are refused when it does
+  not work. The first rule that matches decides, as always, and its line comes before the SD-WAN rules. `sdwan` is only for rules from LAN, DMZ or VPN to the WAN, and only for
+  IPv4. The words are also valid in the rules written by hand; rules without them do not change. A line or profile used by a rule cannot be removed.
 - **Static routes**: `firewallo-ctl route add 10.20.0.0/16 via 192.168.1.254`, then `apply`. They are part of apply, confirm, save and of
   the versions: without a confirm the previous routes come back. They return by themselves when an interface goes down and up.
   Routes of the system, DHCP and VPNs are never touched. Your script `route/firewallo.route` still runs at every start.

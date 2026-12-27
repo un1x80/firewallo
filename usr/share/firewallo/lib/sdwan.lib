@@ -182,10 +182,25 @@ sdwan_warn () { # PROFILE|RULE righe
 local n name err text
 while IFS='|' read -r n name err text ; do [ "$name" != errore ] || echo "WRONG $1 SKIPPED: $text: $err" >&2 ; done <<< "$2"
 }
+#Profilo o linea, con "only" o senza -> PID_MARK, che ci manda la connessione, oppure PID_ERR. Se serve aggiunge la riga in $SDWAN_RUN.new
+sdwan_pid () { # nome [only]
+local id row
+PID_ERR="" ; PID_MARK=""
+id=$(awk -F'|' -v n="$1" -v o="$2" '/^@/ && $2 == n && $8 == o { print substr($1, 2) ; exit }' "$SDWAN_RUN.new" 2>/dev/null)
+if [ "$id" = "" ] ; then
+	#Una linea scritta al posto di un profilo: un profilo con quella linea sola
+	row=$(awk -F'|' -v n="$1" '$2 != n { next } /^@/ { print $2 "|" $3 "|" $4 "|" $5 "|" $6 "|" $7 ; exit } /^[0-9]/ { print n "|first|" $1 ":1|||" ; exit }' "$SDWAN_RUN.new" 2>/dev/null)
+	[ "$row" != "" ] || { PID_ERR="there is no profile or line called '$1'" ; return 1 ; }
+	id=$(( $(grep -c '^@' "$SDWAN_RUN.new") + 1 ))
+	[ $id -le 15 ] || { PID_ERR="too many different profiles and lines" ; return 1 ; }
+	echo "@$id|$row|$2" >> "$SDWAN_RUN.new"
+fi
+PID_MARK="meta mark set meta mark and 0xff0fffff or $(printf '0x%08x' $((id << 20)))"
+}
 #Profili e regole: righe in $SDWAN_RUN.new e regole nft. Prima sdwan_rules ci ha scritto le linee
 sdwan_more () { # "interfacce wan"
-local rows n name how lines lat jit loss comment target only match text id=0 key l w ids
-local -A line pid
+local rows n name how lines lat jit loss comment target only match text id=0 l w ids
+local -A line
 while IFS='|' read -r n name _ ; do line[$name]=$n ; done < "$SDWAN_RUN.new"
 sdwan_names
 rows=$(sdwan_parse_more profiles "$SDWAN_PROFILES") ; sdwan_warn PROFILE "$rows"
@@ -193,8 +208,7 @@ while IFS='|' read -r n name how lines lat jit loss comment ; do
 	[ "$n" != "" ] && [ "$name" != errore ] || continue
 	ids=""
 	for l in ${lines//,/ } ; do w=${l#"${l%%:*}"} ; w=${w#:} ; ids="$ids${ids:+,}${line[${l%%:*}]}:${w:-1}" ; done
-	id=$((id+1)) ; pid[$name]=$id ; pid["$name row"]="$name|$how|$ids|$lat|$jit|$loss"
-	echo "@$id|${pid["$name row"]}|" >> "$SDWAN_RUN.new"
+	id=$((id+1)) ; echo "@$id|$name|$how|$ids|$lat|$jit|$loss|" >> "$SDWAN_RUN.new"
 done <<< "$rows"
 rows=$(sdwan_parse_more rules "$SDWAN_RULES") ; sdwan_warn RULE "$rows"
 grep -qv '^[0-9]*|errore|' <<< "$rows" && [ "$rows" != "" ] || return 0
@@ -203,16 +217,9 @@ $NFT "add chain ip mangle sdwan_rules"
 $NFT "add rule ip mangle sdwan_pre iifname != { $1 } ct mark and $SDWAN_MASK == 0 ct state new jump sdwan_rules"
 while IFS='|' read -r n target only _ _ _ _ _ _ match text comment ; do
 	[ "$n" != "" ] && [ "$target" != errore ] || continue
-	key="$target$only"
-	if [ "${pid[$key]}" = "" ] ; then
-		[ $id -lt 15 ] || { echo "WRONG RULE SKIPPED: $text: too many different profiles and lines" >&2 ; continue ; }
-		id=$((id+1)) ; pid[$key]=$id
-		#Una linea scritta al posto di un profilo: un profilo con quella linea sola
-		l=${pid["$target row"]:-"$target|first|${line[$target]}:1|||"}
-		echo "@$id|$l|$only" >> "$SDWAN_RUN.new"
-	fi
+	sdwan_pid "$target" "$only" || { echo "WRONG RULE SKIPPED: $text: $PID_ERR" >&2 ; continue ; }
 	echo "*$n|$text" >> "$SDWAN_RUN.new"
-	$NFT "add rule ip mangle sdwan_rules ${match}meta mark set meta mark and 0xff0fffff or $(printf '0x%08x' $((pid[$key] << 20))) counter accept comment \"SDWAN rule $n\""
+	$NFT "add rule ip mangle sdwan_rules ${match}$PID_MARK counter accept comment \"SDWAN rule $n\""
 done <<< "$rows"
 }
 
@@ -250,6 +257,42 @@ while IFS='|' read -r n name dev via check _ ; do
 	$NFT "add rule ip mangle sdwan_post oifname \"$dev\" ct mark and $SDWAN_MASK == 0 ct mark set ct mark and $keep or $m counter comment \"SDWAN $name\""
 done <<< "$rows"
 sdwan_more "$devs"
+}
+
+#Linee scelte nelle regole del firewall ("sdwan nome [only]", vedi rule.lib). La rotta si decide prima del filtro: in mangle si rifanno
+#le catene lan2wan, dmz2wan e vpns2wan con le stesse condizioni e lo stesso ordine. Chi ha una linea ci manda la connessione, chi non ce l'ha
+#la lascia a sdwan_rules. Le reti interne non cambiano strada: la tabella main viene prima di quelle dei profili.
+sdwan_filter () { # file con "catena TAB add|insert TAB nome TAB only TAB regola"
+local chain verb target only text ifs jump="" bad
+[ -s "$1" ] && [ -e "$SDWAN_RUN.new" ] || return 0
+for chain in lan2wan dmz2wan vpns2wan ; do
+	#Nell'ordine in cui le mette nft, fino all'ultima che sceglie una linea
+	text=$(awk -F'\t' -v c=$chain '$1 != c { next } $2 == "insert" { r[--first] = $0 ; next } { r[last++] = $0 }
+		END { for (i = first ; i < last ; i++) { split(r[i], x, "\t") ; if (x[3] != "") n = i + 1 } ; if (n != "") for (i = first ; i < n ; i++) print r[i] }' first=0 last=0 "$1")
+	ifs=$(ips_if ${chain%%2*})
+	[ "$text" != "" ] && [ "$ifs" != "" ] || continue
+	$NFT "add chain ip mangle sdwan_$chain"
+	jump="$jump $chain"
+	while IFS='|' read -r _ _ target only text ; do
+		rule_match "$text"
+		if [ "$target" = "" ] ; then
+			#Una che in mangle non si può scrivere (per esempio solo IPv6) qui non conta
+			[ "$MATCH_ERR" = "" ] && [ "$MATCH_LIMIT" = "" ] && rule_mangle_ok "$MATCH return" || continue
+			$NFT "add rule ip mangle sdwan_$chain $MATCH return"
+		elif [ "$MATCH_ERR" = "" ] && [ "$MATCH_VERDICT" = accept ] && sdwan_pid "$target" "$only" && rule_mangle_ok "$MATCH $PID_MARK" ; then
+			$NFT "add rule ip mangle sdwan_$chain $MATCH $PID_MARK counter accept comment \"SDWAN $chain $target\""
+		else
+			bad=${MATCH_ERR:-${PID_ERR:-$RULE_ERR}}
+			echo "WRONG RULE SKIPPED: $chain sdwan $target: $text"$'\n'"    Error: ${bad:-sdwan is only for rules that accept}. The rule is loaded without its line" >&2
+			#Con "only" non deve uscire da un'altra parte
+			[ "$only" = "" ] || [ "$MATCH_ERR" != "" ] || $NFT "add rule ip mangle sdwan_$chain $MATCH counter drop"
+		fi
+	done <<< "${text//$'\t'/|}"
+done
+#insert: prima di sdwan_rules. Le regole delle linee che restano davanti non c'entrano, valgono per connessioni già segnate o che arrivano dalla WAN
+for chain in $jump ; do
+	$NFT "insert rule ip mangle sdwan_pre iifname { $(ips_if ${chain%%2*}) } ct mark and $SDWAN_MASK == 0 ct state new jump sdwan_$chain"
+done
 }
 
 #Rotta di default di una linea, com'è adesso. Vuota: la linea non si può usare

@@ -32,8 +32,11 @@ usage: firewallo-ctl [--json] <command>
   port <add|del> <zone> <tcp|udp> <port>
                   open or close a port for everybody (TCPPORT, UDPPORT)
   add <zone> <tcp|udp> <port|from-to|any> [from <address>] [to <address>] [sport <port>]
-      [comment <text>] [log] [accept|drop|reject]
+      [comment <text>] [log] [ips <on|off>] [sdwan <profile|line> [only]] [accept|drop|reject]
                   write a rule in the configuration file, e.g. add lan2wan tcp 8090
+                  ips: check these connections, or do not, whatever the zone says. sdwan: the
+                  internet line (IPv4, rules from lan, dmz or vpns to wan); with "only" the
+                  traffic is refused when that line does not work
   add <zone> rule <text>
                   write any nftables rule, e.g. add lan2wan rule "meta l4proto icmp accept"
   edit <zone> <n> <the same words as add>
@@ -310,7 +313,7 @@ case "$2" in
 esac
 }
 do_add () {
-local zone=$1 proto=$2 port sport="" src="" dst="" comment="" log="" action=accept rule err f1="" f2="" FILE PORT FAM
+local zone=$1 proto=$2 port sport="" src="" dst="" comment="" log="" ips="" line="" action=accept rule err f1="" f2="" FILE PORT FAM
 [ $# -ge 3 ] || fail 2 "usage: firewallo-ctl add <zone> <tcp|udp> <port> [from <address>] [to <address>] ..."
 zone_file "$zone"
 if [ "$proto" = rule ] ; then
@@ -329,13 +332,16 @@ while [ $# -gt 0 ] ; do
 		#Il commento finisce in un file eseguito da root: niente virgolette, $ e simili
 		comment) comment_ok "$2" ; comment=$2 ; shift ;;
 		log) log=yes ;;
+		ips) [[ "$2" =~ ^(on|off)$ ]] || fail 2 "ips must be on or off, not '$2'" ; ips=" ips $2" ; shift ;;
+		sdwan) [[ "$2" =~ ^[a-zA-Z][a-zA-Z0-9_-]{0,14}$ ]] || fail 2 "wrong profile or line '$2'" ; line=" sdwan $2" ; shift
+			[ "$2" != only ] || { line="$line only" ; shift ; } ;;
 		accept|drop|reject|ACCEPT|DROP|REJECT) action=${1,,} ;;
 		*) fail 2 "unknown word '$1'" ;;
 	esac
 	shift
 done
 [ "$f1" = "" ] || [ "$f2" = "" ] || [ "$f1" = "$f2" ] || fail 2 "from and to must be both IPv4 or both IPv6"
-rule="$src$dst$sport $proto dport $port"
+rule="$src$dst$sport $proto dport $port$ips$line"
 [ "$log" = "" ] || rule="$rule log prefix \"$zone : ${comment:+$comment }\""
 rule="$rule counter $action${comment:+ comment \"$comment\"}" ; rule=${rule# }
 write_rule "$zone" "$rule"
@@ -418,11 +424,26 @@ do_edit () {
 EDIT_N=$2
 do_add "$1" "${@:3}"
 }
+#"ips" e "sdwan" dentro una regola (vedi rule.lib) -> R_TEXT, la regola senza quelle parole
+choices_ok () { # zona regola
+rule_choices "$2" || return 0
+rule_match "$R_TEXT"
+[ "$MATCH_VERDICT" = accept ] || [ "$MATCH_ERR" != "" ] || fail 2 "ips and sdwan are only for rules that accept"
+if [ "$R_LINE" != "" ] ; then
+	[[ "$1" =~ ^(lan|dmz|vpns)2wan$ ]] || fail 2 "sdwan is only for lan2wan, dmz2wan and vpns2wan"
+	sdwan_names
+	[[ "$LINE_NAMES$PROFILE_NAMES" == *" $R_LINE "* ]] || fail 1 "there is no profile or line called '$R_LINE'"
+	[ "$MATCH_ERR" = "" ] || fail 1 "$MATCH_ERR"
+	[[ ! "$MATCH" =~ $GEO_RE ]] || geo_need
+	rule_mangle_ok "$MATCH accept" || fail 1 "nft refuses the rule: $RULE_ERR"
+fi
+rule_mark
+}
 write_rule () { # zona regola
-local zone=$1 rule=$2 err
-rule_safe "$rule"
+local zone=$1 rule=$2 err R_TEXT R_IPS R_LINE R_ONLY
+rule_safe "$rule" ; choices_ok "$zone" "$rule"
 #La prova si fa in una tabella a parte: funziona anche a firewall fermo e non carica niente
-if [[ "$rule" =~ $GEO_RE ]] ; then geo_need ; geo_expand "$rule" || fail 1 "$GEO_ERR" ; else GEO_RULES=("$rule") ; GEO_SETS="" ; fi
+if [[ "$R_TEXT" =~ $GEO_RE ]] ; then geo_need ; geo_expand "$R_TEXT" || fail 1 "$GEO_ERR" ; else GEO_RULES=("$R_TEXT") ; GEO_SETS="" ; fi
 err=$( {
 	printf 'add table inet firewallo_check\nadd chain inet firewallo_check c\n'
 	for err in $GEO_SETS ; do geo_set "$err" "inet firewallo_check" ; done
@@ -574,8 +595,8 @@ case "$what" in
 	since=$(stat -c %Y "$IPS_RULES" 2>/dev/null) ; [ -s "$IPS_RULES" ] || since=null
 	zones=$(ips_loaded)
 	if [ "$JSON" = yes ] ; then
-		printf '{"ok":true,"installed":%s,"mode":"%s","state":"%s","memory":%s,"updated":%s,"signatures":%s,"reliable":%s,"zones":%s,"loaded":%s,"ignored":[' \
-			"$(json_bool ips_installed)" "$(ips_on && echo "$IPS_MODE" || echo off)" "$state" "$mem" "$since" "$n" "$b" "$(json_words "$IPS_ZONES")" "$(json_words "$(ips_on && echo $zones)")"
+		printf '{"ok":true,"installed":%s,"mode":"%s","rules":%s,"state":"%s","memory":%s,"updated":%s,"signatures":%s,"reliable":%s,"zones":%s,"loaded":%s,"ignored":[' \
+			"$(json_bool ips_installed)" "$(ips_on && echo "$IPS_MODE" || echo off)" "$(rule_chosen | grep -c '^[^|]*|o')" "$state" "$mem" "$since" "$n" "$b" "$(json_words "$IPS_ZONES")" "$(json_words "$(ips_on && echo $zones)")"
 		while read -r s text ; do
 			[[ "$s" =~ ^[0-9]+$ ]] || continue
 			printf '%s{"sid":%s,"text":%s}' "$sep" "$s" "$(json_str "$text")" ; sep=,
@@ -584,6 +605,8 @@ case "$what" in
 	fi
 	color_text "blue" "IPS: $(ips_on && echo "$IPS_MODE" || echo off)"
 	echo "${CTL_IPS_ZONES:-Zone:} ${IPS_ZONES:--}"
+	s=$(rule_chosen | grep '^[^|]*|o' | sed -E 's/^([^|]*)\|([^|]*)\|[^|]*\|[^|]*\|/  \2  \1: /')
+	[ "$s" = "" ] || printf '%s\n%s\n' "${CTL_IPS_RULES:-Regole che scelgono per sé:}" "$s"
 	#Quello che c'è davvero in nft: può essere diverso dal file finché non si fa apply
 	z=$(ips_on && tr ' ' '\n' <<< "$IPS_ZONES" | grep . | sort -u)
 	[ "$z" = "$zones" ] || color_text "yellow" "${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
@@ -608,7 +631,7 @@ alert|block|off)
 	lock ; ips_conf IPS_MODE "$what"
 	s=$(ips_sync 2>&1 9>&-) || { ips_conf IPS_MODE "$old_mode" ; fail 1 "$(plain <<< "$s")" ; }
 	text="IPS: ${what:-off}."
-	[ "$what" = "" ] || [ "$IPS_ZONES" != "" ] || text="$text ${CTL_IPS_NO_ZONES:-Nessuna zona accesa: firewallo-ctl ips zone wan2dmz lan2wan on.}"
+	[ "$what" = "" ] || [ "$IPS_ZONES" != "" ] || rule_chosen | grep -q '^[^|]*|on|' || text="$text ${CTL_IPS_NO_ZONES:-Nessuna zona accesa: firewallo-ctl ips zone wan2dmz lan2wan on.}"
 	[ "$(ips_on && tr ' ' '\n' <<< "$IPS_ZONES" | grep . | sort -u)" = "$(ips_loaded)" ] || text="$text ${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"
 	done_ok "$text" ;;
 zone)
@@ -1054,7 +1077,13 @@ sdwan_errors () { # linee profili regole: "motivo (riga)". I file si leggono una
 local a b c
 a=$(cat "$1" 2>/dev/null) ; b=$(cat "$2" 2>/dev/null) ; c=$(cat "$3" 2>/dev/null)
 sdwan_names <(echo "$a") <(echo "$b")
-{ sdwan_parse <(echo "$a") ; sdwan_parse_more profiles <(echo "$b") ; sdwan_parse_more rules <(echo "$c") ; } |
+{
+	sdwan_parse <(echo "$a") ; sdwan_parse_more profiles <(echo "$b") ; sdwan_parse_more rules <(echo "$c")
+	#Le regole del firewall che scelgono una linea
+	rule_chosen | while IFS='|' read -r a _ b _ c ; do
+		[ "$b" = "" ] || [[ "$LINE_NAMES$PROFILE_NAMES" == *" $b "* ]] || echo "|errore|there is no profile or line called '$b'|$a: ${c//|/ }"
+	done
+} |
 	awk -F'|' '$2 == "errore" { print $3 " (" $4 ")" }'
 }
 sdwan_file () { # file: lo crea se manca
@@ -1185,7 +1214,7 @@ rows=$(sdwan_parse "$FILE")
 case "$what" in
 	"")
 		active=$(sdwan_active)
-		if [ "$JSON" = yes ] ; then printf '{"ok":true,"mode":"%s","loaded":%s,"running":%s,"lines":[' "$(sdwan_on && echo failover || echo off)" "$(json_bool [ -s "$SDWAN_RUN" ])" "$(json_bool systemctl is-active --quiet $SDWAN_SERVICE)"
+		if [ "$JSON" = yes ] ; then printf '{"ok":true,"mode":"%s","rules":%s,"loaded":%s,"running":%s,"lines":[' "$(sdwan_on && echo failover || echo off)" "$(rule_chosen | awk -F'|' '$3 != ""' | wc -l)" "$(json_bool [ -s "$SDWAN_RUN" ])" "$(json_bool systemctl is-active --quiet $SDWAN_SERVICE)"
 		else color_text "blue" "SD-WAN: $(sdwan_on && echo failover || echo off)" ; fi
 		while IFS='|' read -r n name dev via check comment ; do
 			[ "$n" != "" ] || continue
