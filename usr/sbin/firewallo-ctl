@@ -294,14 +294,6 @@ rule_put_done () { # zona numero testo
 if [ "$EDIT_N" = "" ] ; then rule_done "${CTL_ADDED:-Aggiunta regola}" "$@" ; else rule_done "${CTL_EDITED:-Cambiata regola}" "$1" "$EDIT_N" "$3" ; fi
 }
 comment_ok () { [[ "$1" =~ ^[a-zA-Z0-9\ _.,:/-]{1,60}$ ]] || fail 2 "comment: up to 60 letters, numbers, spaces and _ . , : / -" ; }
-port_ok () { # porta, da-a, da:a oppure any -> PORT come la vuole nft
-local a b
-[ "$1" = any ] && { PORT="1-65535" ; return 0 ; }
-[[ "$1" =~ ^([0-9]{1,5})([-:]([0-9]{1,5}))?$ ]] || return 1
-a=$((10#${BASH_REMATCH[1]})) ; b=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
-[ $a -ge 1 ] && [ $b -le 65535 ] && [ $a -le $b ] || return 1
-if [ $a = $b ] ; then PORT=$a ; else PORT="$a-$b" ; fi
-}
 
 # La regola finisce tra virgolette in un file eseguito da root: niente che la shell o nft possano leggere come un altro comando
 rule_safe () {
@@ -846,7 +838,8 @@ zone_file "$zone" ; key="${3^^}PORT"
 lock
 [ "$(grep -cE "^$key=" "$FILE")" = 1 ] && grep -qE "^$key=\"[^\"]*\"" "$FILE" || fail 1 "$key is missing or written in a way I do not know in $FILE, edit the file"
 for p in $(sed -nE "s/^$key=\"([^\"]*)\".*/\1/p" "$FILE") ; do
-	if [ "$p" = "$PORT" ] ; then found=yes ; [ "$1" = add ] || continue ; fi
+	#Una porta scritta a mano in un altro modo (80:90) si può togliere così come si vede
+	if [ "$p" = "$PORT" ] || [ "$p" = "$4" ] ; then found=yes ; [ "$1" = add ] || continue ; fi
 	list="$list $p"
 done
 [ "$1$found" != addyes ] || fail 1 "port $PORT is already open"
@@ -906,7 +899,7 @@ case "$what" in
 		if [[ "$1" =~ ^(tcp|udp)$ ]] ; then proto=$1 ; port_ok "$2" || fail 2 "wrong port '$2'" ; dport=$PORT ; shift 2 ; fi ;;
 	*) fail 2 "unknown command 'nat $what'" ;;
 esac
-[[ "$oif" =~ ^[a-zA-Z0-9._-]{1,15}$ ]] || fail 2 "wrong interface '$oif'"
+if_ok "$oif" || fail 2 "wrong interface '$oif'"
 while [ $# -gt 0 ] ; do
 	case "$1" in
 		from|toport|comment) [ $# -ge 2 ] || fail 2 "missing value after '$1'" ;;&

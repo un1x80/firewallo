@@ -553,6 +553,40 @@ check "export e import: torna la configurazione di prima" cmp "$C/prima_import" 
 check "stop: firewall aperto" json fermo.json 'd["running"] is False and d["pending"] is None'
 check "reset dopo apply: firewall aperto, niente in prova" json fermo2.json 'd["running"] is False and d["pending"] is None'
 
+echo "== Menù: porte e NAT postrouting, scritti con firewallo-ctl"
+prepare menu; C=$W/menu; mkdir "$C/bin"; printf '#!/bin/bash\nexec %s/usr/sbin/firewallo-ctl "$@"\n' "$C" > "$C/bin/firewallo-ctl"
+printf '#!/bin/bash\nsed -i "s/^TCPPORT=.*/TCPPORT=\\"22 90\\"/" "$1"\n' > "$C/bin/editor"
+printf '#!/bin/bash\nprintf "%%s\\n" "DNAT : a" "SNAT : b" "MASQUERADE : c" "NAT POSTROUTING d" "NAT PREROUTING e" "ACCEPTED tcp 80 lan2wan : f"\n' > "$C/bin/journalctl"; chmod +x "$C"/bin/*
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH"; F=etc/firewallo/filter; Q=etc/firewallo/nat/firewallo.nat
+. usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/filter.lib; . usr/share/firewallo/lib/firewallo.lib
+banner_show() { :; }; filter() { exit; }; EDITOR=editor
+porte() { ( CATENA=$1; manage_ports ) > "porte_$1" 2>&1; grep -E '^(TCP|UDP)PORT=' $F/$1 | tr '\n' ' ' >> scritte; echo >> scritte; }
+sed -i 's/^TCPPORT=.*/TCPPORT="22 80:81"/; s/^UDPPORT=.*/UDPPORT="53"/' $F/lan2fw; sed -i 's/^TCPPORT=.*/TCPPORT="22"/; s/^UDPPORT=.*/UDPPORT=""/' $F/dmz2fw
+# aggiunte, intervallo, già aperta, tolte, tolta com'è scritta nel file
+porte lan2fw <<< $'2\n443\n\n2\n8000:8010\n\n2\n443\n\n3\n22\n\n3\n80:81\n\n4\n5000\n\n5\n53\n\nq'
+# valori sbagliati, invio a vuoto e fine dell'input: file uguale
+cp $F/dmz2fw prima; porte dmz2fw <<< $'2\n70000\n\n2\nany\n\n2\n80;id\n\n2\n90:80\n\n2\n1"$(touch PRESO)\n\n3\n99\n\n4\n\n9'; cmp prima $F/dmz2fw && echo si > uguale
+# il file cambiato dall'editor non si perde aprendo un'altra porta
+porte dmz2fw <<< $'1\n2\n443\n\nq'
+P="bash usr/share/firewallo/bin/wiz/magic_nat_postrouting.sh"
+$P <<< $'10.5.0.0/24\nens19\n1\n\ntutta la lan\n\n' > post1 2>&1
+$P <<< $'fd00::/8\n10.5.0.300/24\n10.5.0.7\nens 19\nens19.20\n3\n2\n5.5.5.0/24\n5.5.5.5\n99999\n2000:2010\n3\n2\n!!\nposta\n\n' > post2 2>&1
+$P <<< $'10.6.0.0/16\nppp0\n1\nany\nqualsiasi\n\n' > post3 2>&1
+cp $Q nat1; $P <<< $'10.5.0.0/24\nexit' > post4 2>&1; $P <<< $'10.5.0.0/24' > post5 2>&1; cmp nat1 $Q && echo si > nat_uguale; ls temp > temp_resta 2>&1
+usr/sbin/firewallo-ctl --json nat > nat.json; bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; nft list chain ip nat POSTROUTING > attive
+sed '/^log_filter ()/,/^}/!d' usr/sbin/firewallo > log.sh; . ./log.sh; less() { cat; }
+for n in 31 32 8; do echo "$n: $(log_filter '1 day ago' <<< $n 2>/dev/null | grep -oE '(: |ROUTING )[a-f]$' | grep -o '.$' | tr -d '\n')"; done > log.txt
+A
+( cd "$C" && timeout 60 unshare -rn bash prova.sh ) > "$C/out" 2>&1
+check "porte: aperte, tolte, doppie rifiutate, tolte anche se scritte a mano" bash -c "[ \"\$(sed -n 1p '$C/scritte')\" = 'TCPPORT=\"443 8000-8010\" UDPPORT=\"5000\" ' ] && [ \$(grep -c 'already open' '$C/porte_lan2fw') = 1 ]"
+check "porte: valori sbagliati rifiutati, file uguale, niente eseguito" bash -c "[ -s '$C/uguale' ] && [ ! -e '$C/PRESO' ]"
+check "porte: la modifica fatta nell'editor non si perde" bash -c "[ \"\$(sed -n 3p '$C/scritte')\" = 'TCPPORT=\"22 90 443\" UDPPORT=\"\" ' ]"
+check "nat postrouting: tre regole, l'ultima davanti" json nat.json '[r["chain"] for r in d["rules"]]==["POSTROUTING"]*3 and ["ppp0" in d["rules"][0]["text"],"snat to 5.5.5.5" in d["rules"][1]["text"],"tutta_la_lan" in d["rules"][2]["text"]]==[True]*3'
+check "nat postrouting: caricate, con porte e protocollo; any vale tutte" bash -c "grep -q 'oifname \"ens19.20\" ip saddr 10.5.0.7 udp dport 2000-2010 .*snat to 5.5.5.5' '$C/attive' && grep -q 'oifname \"ens19\" ip saddr 10.5.0.0/24 log .*masquerade' '$C/attive' && grep -q 'oifname \"ppp0\" ip saddr 10.6.0.0/16 log' '$C/attive' && ! grep -q WRONG '$C/start.out'"
+check "nat postrouting: exit o fine dell'input, file uguale e niente resti" bash -c "[ -s '$C/nat_uguale' ] && ! grep -qx temp '$C/temp_resta'"
+check "log: PREROUTING e POSTROUTING trovano anche le regole di firewallo-ctl" bash -c "[ \"\$(tr '\n' ' ' < '$C/log.txt')\" = '31: bcd 32: ae 8: f ' ] || { cat '$C/log.txt'; false; }"
+
 echo "== Limiti contro i flood"
 prepare dos; C=$W/dos; set_conf dos WANIF "v0 v0"; set_conf dos LANIF lan0; set_conf dos DMZIF dmz0
 mkdir "$C/bin"; printf '#!/bin/bash\nexit 0\n' | tee "$C/bin/systemd-run" > "$C/bin/systemctl"; chmod +x "$C"/bin/*

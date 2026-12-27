@@ -249,7 +249,14 @@ log_filter () {
           "INPUT_DROP" "FORWARD_DROP" "INVALID_DROP" "SPOOF_DROP" "EXIT")
 
     
+    local testo
     select opt in "${MENU[@]}"; do
+        #Le regole NAT scritte con firewallo-ctl nei log hanno il nome dell'azione, non della catena
+        case "$opt" in
+            PREROUTING) testo='PREROUTING\|DNAT :' ;;
+            POSTROUTING) testo='POSTROUTING\|SNAT :\|MASQUERADE :' ;;
+            *) testo=$opt ;;
+        esac
         if [ "$opt" = "EXIT" ]; then
             echo "Exit from filter."
             break  # Esci dal ciclo
@@ -261,14 +268,14 @@ log_filter () {
         elif [ "$1" = "live" ] && [ "$opt" != "nothing" ]; then
             # Filtra i log live con grep
 			echo "Logging $1 $opt --- Press Ctrl+C to exit"
-            log_live "$opt" &  # Esegui in background
+            log_live "$testo" &  # Esegui in background
             PID=$!  # Salva il PID
             trap "echo 'Exit From Log ...'; kill $PID" SIGINT  # Cattura Ctrl+C
             wait $PID  # Aspetta che il processo termini
 			main
         elif [ "$1" != "live" ] && [ "$opt" != "nothing" ]; then
             # Mostra i log dall'inizio di una determinata data
-            journalctl -k --since "$1" | grep $opt | less
+            journalctl -k --since "$1" | grep -- "$testo" | less
 
         elif [ "$1" != "live" ] && [ "$opt" = "nothing" ]; then
             # Mostra tutti i log dall'inizio di una determinata data

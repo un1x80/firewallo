@@ -64,7 +64,7 @@ done
 ask_port() { # domanda errore
     while read -r -e -p "$1" PORT || exit 1; do
         PORT=${PORT:-any}
-        validate_port "$PORT" && return
+        [ "$PORT" = any ] || port_ok "$PORT" && return
         echo "$2"
     done
 }

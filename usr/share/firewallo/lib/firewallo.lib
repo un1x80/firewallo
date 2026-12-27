@@ -480,6 +480,16 @@ fi
 }
 
 #Solo indirizzi scritti in numeri: un nome nft lo cercherebbe nel DNS
+#Controlli usati da firewallo-ctl e dalle domande del menù
+port_ok () { # porta, da-a, da:a oppure any -> PORT come la vuole nft
+local a b
+[ "$1" = any ] && { PORT="1-65535" ; return 0 ; }
+[[ "$1" =~ ^([0-9]{1,5})([-:]([0-9]{1,5}))?$ ]] || return 1
+a=$((10#${BASH_REMATCH[1]})) ; b=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+[ $a -ge 1 ] && [ $b -le 65535 ] && [ $a -le $b ] || return 1
+if [ $a = $b ] ; then PORT=$a ; else PORT="$a-$b" ; fi
+}
+if_ok () { [[ "$1" =~ ^[a-zA-Z0-9._-]{1,15}$ ]] ; }
 addr_ok () { # indirizzo -> FAM
 local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 if [[ "$1" =~ ^($o\.){3}$o(/([0-9]|[12][0-9]|3[0-2]))?$ ]] ; then FAM=ip

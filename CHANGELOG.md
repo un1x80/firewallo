@@ -42,6 +42,9 @@ The release notes on GitHub are taken from here.
   `geo on` and then once a month. The menu asks for the country when you add a rule, open a port or
   forward one: `firewallo-ctl nat dnat ens19 tcp 443 10.40.40.10 from geo:IT` works for NAT too.
   The menu wizard for filter rules now writes them with `firewallo-ctl add`: IPv6 too, checked by nft before being written. A country is an estimate and easy to get around: it is not a protection by itself.
+- Menu: opening and closing ports and the NAT postrouting wizard now go through `firewallo-ctl` too, with its checks. Fixed: a port added from the
+  menu undid what you had just changed in the editor; SNAT rules were not checked and loaded with the others; with a port the wizard now asks TCP or UDP;
+  `PREROUTING` and `POSTROUTING` in the logs also show the NAT rules written by `firewallo-ctl`.
 - **SD-WAN**, off until `firewallo-ctl sdwan failover`: two or more internet lines, each checked every 5 seconds with a ping sent out of that
   line. If the main one stops answering (about 20 seconds, at once if the interface goes down) the new connections use the next one, and go
   back when it has been working for about 25 seconds. A connection stays on its line, and the answers leave from the line the
