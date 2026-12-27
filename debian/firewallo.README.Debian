@@ -21,4 +21,12 @@ A port opened without an address (`TCPPORT="22"`) is open for IPv4 and IPv6. `IP
 
 After an upgrade from 24.9.x run `start` and `saveconf`: until then IPv6 is not filtered.
 
+## logrotate.service fails because of Suricata
+
+Firewallo runs its own Suricata, `firewallo-suricata.service`. If the `suricata.service` of Debian is off, but has left files in
+`/var/log/suricata`, `logrotate.service` fails about once a week: `/etc/logrotate.d/suricata`, which belongs to the suricata package,
+sends a signal to a process that is not there. The logs are rotated anyway. To fix it, change the `kill` line of that file to:
+
+    /bin/kill -HUP $(cat /run/suricata.pid 2>/dev/null) 2>/dev/null || true
+
 Documentation and source code: https://github.com/un1x80/firewallo

@@ -119,6 +119,9 @@ usage: firewallo-ctl [--json] <command>
                   without a burst it is twice the limit; dos set syn-src=off removes it
                   src does not stop floods from forged addresses; dst drops good traffic
                   too while a flood lasts, set it well above the normal traffic
+  dos hits <1h|1d|1w>
+                  addresses that went over a limit, from the logs. They get at most 10 lines a second for
+                  each limit: in a heavy flood some may be missing, the exact total is in "dos"
   apply [seconds] load the rules in the configuration files; without a confirm within
                   60 seconds (10-3600) the previous rules come back
   confirm         keep the rules loaded by apply
@@ -523,6 +526,26 @@ fi
 }
 
 # ---------- dos ----------
+#Chi ha superato un limite, dalle righe DOS_ dei log: indirizzo|limite|righe|ultima volta, prima chi ne ha di più.
+#Per src è chi manda, per dst chi riceve. In IPv6 il limite src vale per tutta la /64
+dos_hits () { # "1 hour ago"
+journalctl -k -q --no-pager -o short-iso --since "$1" 2>/dev/null | awk '
+match($0, /DOS_(SYN|UDP|TCP|ICMP|IP)_(SRC|DST) : IN=/) {
+	lim = tolower(substr($0, RSTART+4, RLENGTH-10)) ; sub(/_/, "-", lim)
+	key = lim ~ /src$/ ? " SRC=" : " DST="
+	rest = substr($0, RSTART) ; p = index(rest, key) ; if (!p) next
+	a = substr(rest, p+5) ; sub(/ .*/, "", a)
+	if (a !~ /^[0-9a-fA-F:.]+$/) next
+	if (a ~ /:/) {
+		n = split(tolower(a), g, ":") ; if (n != 8) next
+		a = "" ; m = lim ~ /src$/ ? 4 : 8
+		for (i = 1; i <= m; i++) { sub(/^0+/, "", g[i]) ; a = a (i > 1 ? ":" : "") (g[i] == "" ? "0" : g[i]) }
+		if (m == 4) a = a "::/64"
+	}
+	k = a "|" lim ; num[k]++ ; last[k] = $1
+}
+END { for (k in num) print k "|" num[k] "|" last[k] }' | sort -t '|' -k3,3nr -k4,4r -k1,2 | head -n 200
+}
 do_dos () {
 local tipo verso var val a k v set loaded chain packets bytes sep="" FILE="$DIRCONF/firewallo.conf" new="" text=""
 if [ $# = 0 ] ; then
@@ -553,6 +576,24 @@ if [ $# = 0 ] ; then
 		done
 	done
 	[ "$JSON" != yes ] || echo ']}'
+	return 0
+fi
+if [ "$1" = hits ] ; then
+	case "$#:$2" in 2:1h) a="1 hour ago" ;; 2:1d) a="1 day ago" ;; 2:1w) a="1 week ago" ;; *) fail 2 "usage: firewallo-ctl dos hits <1h|1d|1w>" ;; esac
+	new=$(dos_hits "$a")
+	if [ "$JSON" = yes ] ; then
+		printf '{"ok":true,"hits":['
+		while IFS='|' read -r a tipo k v ; do
+			[ "$a" != "" ] || continue
+			printf '%s{"address":"%s","type":"%s","by":"%s","lines":%s,"last":"%s"}' "$sep" "$a" "${tipo%-*}" "${tipo#*-}" "$k" "$v" ; sep=,
+		done <<< "$new"
+		echo ']}'
+	elif [ "$new" = "" ] ; then echo "${CTL_DOS_NOBODY:-Nessuno ha superato i limiti.}"
+	else
+		while IFS='|' read -r a tipo k v ; do
+			v=${v%[+-]*} ; printf '%-40s %-9s %s %s  %s %s\n' "$a" "$tipo" "${CTL_DOS_LINES:-righe nei log:}" "$k" "${CTL_DOS_LAST:-ultima:}" "${v/T/ }"
+		done <<< "$new"
+	fi
 	return 0
 fi
 [ $# -ge 2 ] && [ "$1" = set ] || fail 2 "usage: firewallo-ctl dos set <syn|udp|tcp|icmp|ip>-<src|dst>=<packets per second>[/<burst>] ..."
@@ -1021,13 +1062,15 @@ if [ "$JSON" = yes ] ; then printf '{"ok":true,"text":%s}\n' "$(json_str "$(sed 
 do_ruleset () { if [ "$(geo_loaded)" = "" ] ; then $NFT list ruleset ; else rules_list ; fi | show_text ; }
 do_last-start () { cat "$LOGF" 2>/dev/null | show_text ; }
 do_logs () {
-local since
+local since text=${2:-IN=}
 case "${1:-1h}" in
 	1m) since="1 minute ago" ;; 1h) since="1 hour ago" ;; 1d) since="1 day ago" ;; 1w) since="1 week ago" ;;
 	*) fail 2 "logs [1m|1h|1d|1w] [text]" ;;
 esac
+#Le regole NAT scritte da qui nei log hanno il nome dell'azione, non della catena
+case "$text" in PREROUTING) text+=$'\nDNAT :' ;; POSTROUTING) text+=$'\nSNAT :\nMASQUERADE :' ;; esac
 #Solo le righe del firewall: hanno sempre IN= e OUT=
-journalctl -k -q --no-pager -o short-iso --since "$since" 2>/dev/null | grep -E ' IN=.* OUT=' | grep -F -- "${2:-IN=}" | tail -n 500 | show_text
+journalctl -k -q --no-pager -o short-iso --since "$since" 2>/dev/null | grep -E ' IN=.* OUT=' | grep -F -- "$text" | tail -n 500 | show_text
 }
 
 # ---------- sdwan ----------

@@ -577,6 +577,9 @@ cp $Q nat1; $P <<< $'10.5.0.0/24\nexit' > post4 2>&1; $P <<< $'10.5.0.0/24' > po
 usr/sbin/firewallo-ctl --json nat > nat.json; bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; nft list chain ip nat POSTROUTING > attive
 sed '/^log_filter ()/,/^}/!d' usr/sbin/firewallo > log.sh; . ./log.sh; less() { cat; }
 for n in 31 32 8; do echo "$n: $(log_filter '1 day ago' <<< $n 2>/dev/null | grep -oE '(: |ROUTING )[a-f]$' | grep -o '.$' | tr -d '\n')"; done > log.txt
+# lo stesso con firewallo-ctl, che vuole IN= e OUT= nella riga
+printf '#!/bin/bash\nprintf "%%s\\n" "DNAT : IN=x OUT= a" "SNAT : IN= OUT=x b" "MASQUERADE : IN= OUT=x c" "NAT POSTROUTING IN= OUT=x d" "NAT PREROUTING IN=x OUT= e" "lan2wan : IN=x OUT=y f"\n' > bin/journalctl
+for n in PREROUTING POSTROUTING lan2wan ""; do echo "$n: $(usr/sbin/firewallo-ctl logs 1d $n | grep -o '.$' | tr -d '\n')"; done > log2.txt
 A
 ( cd "$C" && timeout 60 unshare -rn bash prova.sh ) > "$C/out" 2>&1
 check "porte: aperte, tolte, doppie rifiutate, tolte anche se scritte a mano" bash -c "[ \"\$(sed -n 1p '$C/scritte')\" = 'TCPPORT=\"443 8000-8010\" UDPPORT=\"5000\" ' ] && [ \$(grep -c 'already open' '$C/porte_lan2fw') = 1 ]"
@@ -585,6 +588,7 @@ check "porte: la modifica fatta nell'editor non si perde" bash -c "[ \"\$(sed -n
 check "nat postrouting: tre regole, l'ultima davanti" json nat.json '[r["chain"] for r in d["rules"]]==["POSTROUTING"]*3 and ["ppp0" in d["rules"][0]["text"],"snat to 5.5.5.5" in d["rules"][1]["text"],"tutta_la_lan" in d["rules"][2]["text"]]==[True]*3'
 check "nat postrouting: caricate, con porte e protocollo; any vale tutte" bash -c "grep -q 'oifname \"ens19.20\" ip saddr 10.5.0.7 udp dport 2000-2010 .*snat to 5.5.5.5' '$C/attive' && grep -q 'oifname \"ens19\" ip saddr 10.5.0.0/24 log .*masquerade' '$C/attive' && grep -q 'oifname \"ppp0\" ip saddr 10.6.0.0/16 log' '$C/attive' && ! grep -q WRONG '$C/start.out'"
 check "nat postrouting: exit o fine dell'input, file uguale e niente resti" bash -c "[ -s '$C/nat_uguale' ] && ! grep -qx temp '$C/temp_resta'"
+check "logs PREROUTING e POSTROUTING: anche le regole NAT di firewallo-ctl" bash -c "[ \"\$(tr '\n' ' ' < '$C/log2.txt')\" = 'PREROUTING: ae POSTROUTING: bcd lan2wan: f : abcdef ' ] || { cat '$C/log2.txt'; false; }"
 check "log: PREROUTING e POSTROUTING trovano anche le regole di firewallo-ctl" bash -c "[ \"\$(tr '\n' ' ' < '$C/log.txt')\" = '31: bcd 32: ae 8: f ' ] || { cat '$C/log.txt'; false; }"
 
 echo "== Limiti contro i flood"
@@ -620,6 +624,17 @@ for i in range(400): u.sendto(b"x", ("10.9.0.1", 5000))
 for i in range(200):
     s = socket.socket(); s.setblocking(False); s.connect_ex(("10.9.0.1", 80)); s.close()'
 ctl --json dos > dopo.json; ctl dos > elenco; nft list ruleset > contati
+# dos hits: qui il kernel non scrive nei log, le righe si fanno con i prefissi presi dalle regole caricate
+pre() { nft list chain inet filter "dos_$1" | sed -nE 's/.*log prefix "([^"]*)".*/\1/p'; }
+riga() { echo "2026-12-27T23:4$1:00+0100 fw kernel: $(pre "$2")IN=v0 OUT= MAC=aa:bb SRC=$3 DST=$4 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=1 PROTO=TCP SPT=1 DPT=80 "; }
+printf '#!/bin/bash\necho "$*" >> journal.args; cat journal\n' > bin/journalctl; chmod +x bin/journalctl; : > journal
+ctl --json dos hits 1h > hits0.json; ctl dos hits 1h > hits0
+{ riga 1 syn_src 203.0.113.7 10.9.0.1; riga 2 udp_src 198.51.100.9 10.9.0.1; riga 3 syn_src 203.0.113.7 10.9.0.1
+  riga 4 icmp_dst 198.51.100.9 10.9.0.1; riga 5 icmp_src 2001:0db8:0000:0001:0000:0000:0000:0005 fd00:0000:0000:0000:0000:0000:0000:0001
+  riga 6 icmp_src 2001:0db8:0000:0001:0000:0000:0000:0006 fd00:0000:0000:0000:0000:0000:0000:0001; riga 7 syn_src '1.1.1.1"x' 10.9.0.1
+  echo '2026-12-27T23:48:00+0100 fw kernel: INPUT_DROP : IN=v0 OUT= SRC=192.0.2.1 DST=10.9.0.1 PROTO=TCP '; } > journal
+ctl --json dos hits 1d > hits.json; ctl dos hits 1w > hits; rm bin/journalctl
+for a in "" 2h "1h x"; do ctl dos hits $a > /dev/null 2>&1; echo $?; done > hits.rc
 ctl save > /dev/null 2>&1; ctl --json status > status.json
 fuori ping -q -c 5 -i 0.01 -W1 10.9.0.1 > /dev/null; ctl --json status > status2.json; ctl --json apply > apply.json; ctl --json rollback > rollback.json
 nft list ruleset > tornate
@@ -647,6 +662,9 @@ check "ping flood IPv6: passa il burst, il resto no" tra ping6 10 20
 check "risposte ai ping partiti da dentro: non contano" tra ping_da_dentro 60 60
 check "flood SYN, UDP e ICMP: scartati e contati" djson dopo.json 'L["syn-src"]["packets"]>=100 and L["udp-src"]["packets"]>=300 and L["icmp-src"]["packets"]>=80 and L["ip-src"]["packets"]==0'
 check "dos senza --json: limite e pacchetti scartati" grep -qE '^syn-src +20/30 .* [0-9]+$' "$C/elenco"
+check "dos hits: nessuno" bash -c "[ \"\$(cat '$C/hits0.json')\" = '{\"ok\":true,\"hits\":[]}' ] && [ \$(wc -l < '$C/hits0') = 1 ]"
+check "dos hits: chi, quale limite, quante righe, ultima volta" json hits.json '[(x["address"],x["type"]+"-"+x["by"],x["lines"],x["last"][14:16]) for x in d["hits"]]==[("2001:db8:0:1::/64","icmp-src",2,"46"),("203.0.113.7","syn-src",2,"43"),("10.9.0.1","icmp-dst",1,"44"),("198.51.100.9","udp-src",1,"42")]'
+check "dos hits senza --json, periodi e argomenti sbagliati" bash -c "grep -qE '^203.0.113.7 +syn-src .* 2  .* 2026-12-27 23:43:00$' '$C/hits' && [ \"\$(grep -oE '1 (hour|day|week) ago' '$C/journal.args' | tr '\n' ,)\" = '1 hour ago,1 hour ago,1 day ago,1 week ago,' ] && [ \"\$(tr -d '\n' < '$C/hits.rc')\" = 222 ]"
 check "save: gli indirizzi contati non finiscono nelle regole salvate" bash -c "grep -q 'elements' '$C/contati' && grep -q dos_syn_src4 '$C/var/lib/firewallo/rules.nft' && ! grep -q elements '$C/var/lib/firewallo/rules.nft'"
 check "status: salvate, anche se gli indirizzi contati cambiano" json status2.json 'd["saved"] is True'
 check "apply e rollback con i limiti accesi" bash -c "grep -q '\"ok\":true' '$C/apply.json' && grep -q '\"ok\":true' '$C/rollback.json' && grep -q '@dos_syn_src4' '$C/tornate'"

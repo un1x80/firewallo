@@ -274,6 +274,12 @@ is in packets per second. Without a burst it is twice the rate. For example
 .TP
 .BR "dos set" " \fItype\fR" \- "\fIside\fR" =off
 remove a limit
+.TP
+.BR "dos hits 1h" " | " 1d " | " 1w
+the addresses that went over a limit, read from the logs: the sender for src, the one receiving for dst. The logs get at most
+10 lines a second for each limit, so in a heavy flood some addresses may be missing; the exact total is in
+.BR dos .
+In a flood from forged addresses these are the forged ones
 .PP
 .B src
 stops a few hosts that insist. It does not stop a flood from forged addresses: each packet seems to come from a different host, and
