@@ -1628,6 +1628,7 @@ case "${@: -1}" in
     *) echo uno; echo due >&2; exit 3 ;;
 esac
 A
+printf '#!/bin/bash\necho "$*"\n' > "$C/bin/traceroute"
 chmod +x "$C"/bin/*
 cat > "$C/prova.sh" <<'A'
 export PATH="$PWD/bin:$PATH"; ctl() { usr/sbin/firewallo-ctl "$@"; }
@@ -1648,6 +1649,7 @@ ip link add w1 type dummy; ip addr add 10.1.0.1/24 dev w1; ip link set w1 up; ip
 echo '3|riserva|w1||' > run/firewallo/sdwan; for x in w1 l1; do r=$(ctl tool start ping corto from $x); finito $r; done; tail -2 ping.log > segno
 tail -2 setpriv.log | sed 's/ ping .*//' > utente
 r=$(ctl tool start route 10.1.0.9 from 10.2.0.7); finito $r; ctl tool read $r > rotta
+r=$(ctl tool start trace corto from w1); finito $r; ctl tool read $r > traccia
 r=$(ctl tool start port 127.0.0.1 9); finito $r; ctl --json tool read $r > porta.json
 for i in {10..32}; do cp -r $T/$a $T/aaaaaaaaaa$i; done; ctl tool start ping corto > /dev/null; ls $T | grep -v lock | wc -l > restano
 r=$(ls -t $T | grep -v lock | sed -n 5p); touch -d '2 hours ago' $T/$r; r2=$(ctl tool start ping corto); [ -e $T/$r ]; echo $? > vecchio
@@ -1667,6 +1669,7 @@ check "uscita troppo lunga: tagliata, e si legge in fretta" bash -c "python3 -I 
 check "da una linea SD-WAN: con il suo segno, le altre senza" bash -c "grep -q -- '-I w1 -m 50331648 corto' '$C/segno' && tail -1 '$C/segno' | grep -q -- '-I l1 corto' || { cat '$C/segno'; false; }"
 check "utente senza privilegi; per il segno solo i permessi di rete" bash -c "tail -1 '$C/utente' | grep -q -- '--reuid=nobody.*--bounding-set=-all,+net_raw\$' && head -1 '$C/utente' | grep -q -- '--bounding-set=-all,+net_raw,+net_admin\$' || { cat '$C/utente'; false; }"
 check "rotta di un'altra macchina: come se arrivasse dalla sua rete" grep -q '10.1.0.9 from 10.2.0.7 dev w1' "$C/rotta"
+check "traceroute: con i ping, che il firewall lascia uscire" grep -qx -- "-I -n -w 2 -i w1 --fwmark=50331648 corto" "$C/traccia"
 check "porta chiusa" json "porta.json" 'd["exit"] == 1 and "refused" in d["text"]'
 check "ne restano venti, i vecchi vanno via" bash -c "[ \$(cat '$C/restano') -le 20 ] && [ \$(cat '$C/restano') -ge 19 ] && grep -qx 1 '$C/vecchio' || { cat '$C/restano' '$C/vecchio'; false; }"
 

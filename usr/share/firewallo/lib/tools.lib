@@ -67,7 +67,8 @@ case "$tool" in
 		#Only net_admin lets ping set the mark, and in Debian 12 the file of ping takes it away from everybody but root
 		[ "$MARK" = "" ] || { CAPS=net_raw,+net_admin ; AS=(--clear-groups) ; }
 		 CMD_LINE=(ping -n -O -c $count -s $size -W 2 ${DEV:+-I "$DEV"} ${MARK:+-m "$MARK"} "$host") ;;
-	trace) CAPS=net_raw ; SECS=120 ; CMD_LINE=(traceroute -n -w 2 ${DEV:+-i "$DEV"} ${MARK:+--fwmark="$MARK"} "$host") ;;
+	#-I: pings, which the firewall lets out. The UDP packets traceroute sends by itself are stopped by fw2wan
+	trace) CAPS=net_raw ; SECS=120 ; CMD_LINE=(traceroute -I -n -w 2 ${DEV:+-i "$DEV"} ${MARK:+--fwmark="$MARK"} "$host") ;;
 	mtr) CAPS=net_raw ; SECS=$((count+30)) ; CMD_LINE=(mtr --raw -n -c $count ${DEV:+-I "$DEV"} ${MARK:+-M "$MARK"} "$host") ;;
 	iperf) SECS=$((time+20)) ; CMD_LINE=(iperf3 -c "$host" -p "${port:-5201}" -t $time -P $streams ${reverse:+-R} ${udp:+-u -b "${udp}M"} --connect-timeout 5000 --forceflush) ;;
 	dns) CMD_LINE=(dig +time=3 +tries=2 ${server:+"@$server"})
