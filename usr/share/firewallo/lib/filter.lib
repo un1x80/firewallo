@@ -14,15 +14,15 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program; if not, see <http://www.gnu.org/licenses/>.
-#filter.lib: menu delle porte. Prima servono wiz.lib e firewallo.lib
+#filter.lib: menu of the ports. wiz.lib and firewallo.lib are needed first
 DIRCONF="/etc/firewallo"
 source $DIRCONF/firewallo.conf
-#Dopo la conf: una vecchia conf può contenere ancora VERS
+#After the configuration: an old one may still contain VERS
 [ -f /usr/share/firewallo/lib/version ] && source /usr/share/firewallo/lib/version
 
-# Funzione per leggere le variabili delle porte dai file delle catene
+# Reads the variables of the ports from the files of the chains
 read_variables() {
-# Definisce il percorso del file passato per variabile
+# Path of the file given as a variable
 file_path="$DIRCONF/filter/$1"
 CATENA=$1
     TCPPORT="" ; UDPPORT=""
@@ -34,7 +34,7 @@ CATENA=$1
     fi
 }
 
-# Funzione per mostrare le porte attualmente aperte all'utente
+# Shows the ports open now
 show_ports() {
     echo -e "
 --- $ACTUAL_PORTS $CATENA ---"
@@ -47,7 +47,7 @@ show_ports() {
     echo "----------------------------------"
 
 }
-# Funzione per mostrare il menu all'utente
+# Shows the menu
 show_menu_add_remove() {
     color_text "yellow" "$GEST_PORTS"
     echo "1) $MANUAL_FILE_EDIT"
@@ -56,10 +56,10 @@ show_menu_add_remove() {
     echo "4) $ADD_UDP"
     echo "5) $REMOVE_UDP"
     echo "6) $COMPLEX_RULE"
-    color_text "red" "q) $EXIT" # da testare se funziona
+    color_text "red" "q) $EXIT" # to be tested
 }
 
-#Apre o chiude una porta: controlla e scrive firewallo-ctl, lo stesso comando che usa Firewebbo
+#Opens or closes a port: firewallo-ctl checks and writes, the same command Firewebbo uses
 change_port() { # add|del tcp|udp
 local p
 if [ $1 = add ] ; then read -r -p "$INSERT_PORT (${2^^}, ex. 80 o 100:200) : " p
@@ -69,7 +69,7 @@ firewallo-ctl port $1 "$CATENA" $2 "$p"
 read -r -p "${PRESS_ENTER:-Premi invio per continuare...}" p
 }
 
-#Porta aperta solo ad alcuni paesi: una regola invece di TCPPORT, che vale per tutti. Torna 1 se non è il caso
+#Port open only to some countries: a rule instead of TCPPORT, which is for everybody. Returns 1 if that is not the case
 geo_port() { # tcp|udp
 local p
 geo_on && [[ "$CATENA" == wan2* ]] || return 1
@@ -80,12 +80,12 @@ read -r -p "$DST_PORT_PROMPT " p
 read -r -p "${PRESS_ENTER:-Premi invio per continuare...}" p
 return 0
 }
-# Funzione principale di gestione delle porte
+# Main function of the port manager
 manage_ports() {
 
     while true; do
-        read_variables "$CATENA" #ogni volta: il file può essere cambiato, anche dall'editor
-        banner_show #Visualizza il banner 
+        read_variables "$CATENA" #each time: the file may have changed, from the editor too
+        banner_show #Show the banner
         show_ports
         show_menu_add_remove
         read -p "$SELECT_AN_OPTION" choice || return
@@ -108,12 +108,12 @@ manage_ports() {
                 ;;
             
             6)
-                banner_show #Visualizza il banner 
+                banner_show #Show the banner
                 echo "$ADD_RULE_TO $CATENA"
                 $DIRBIN/wiz/magic_filter.sh $CATENA
                 ;;
             q)
-                echo "Exit" # da testare se funziona
+                echo "Exit" # to be tested
                 filter
                 ;;
             *)

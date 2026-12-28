@@ -17,9 +17,9 @@
 #set.filter
 CATENA=$3
 printf "\n$CATENA..."
-#$2 file di conf generale /etc/firewallo.conf: prima, così nelle regole esplicite valgono $NFT, $LANRANGE...
+#$2 general configuration file /etc/firewallo.conf: first, so $NFT, $LANRANGE... work in the explicit rules
 source $2
-#$1 file di conf della catena ex. /etc/firewallo/filter/lan2wan
+#$1 configuration file of the chain, e.g. /etc/firewallo/filter/lan2wan
 source $1
 
 

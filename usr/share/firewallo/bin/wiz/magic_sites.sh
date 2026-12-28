@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program; if not, see <http://www.gnu.org/licenses/>.
 
-# Regola su siti e app: solo domande, la regola la controlla e la scrive firewallo-ctl sites
+# Rule on sites and apps: only questions, firewallo-ctl sites checks and writes the rule
 source /usr/share/firewallo/lib/wiz.lib
 source /usr/share/firewallo/lib/firewallo.lib
 

@@ -1,9 +1,9 @@
 %YAML 1.1
 ---
-# Suricata per il DPI di firewallo: legge la coda NFQUEUE 0 (firewallo-suricata.service: -q 0).
-# In coda vanno solo le connessioni scelte in "Network dpi Filter" e già accettate dal firewall.
-# Le regole sono in block.rules, più quelle di "firewallo-ctl sites", che si aggiungono da sole.
-# È separato da /etc/suricata/suricata.yaml, che è del pacchetto suricata.
+# Suricata for the DPI of firewallo: it reads NFQUEUE queue 0 (firewallo-suricata.service: -q 0).
+# Only the connections chosen in "Network dpi Filter" and already accepted by the firewall go to the queue.
+# The rules are in block.rules, plus those of "firewallo-ctl sites", which are added by themselves.
+# It is separate from /etc/suricata/suricata.yaml, which belongs to the suricata package.
 
 vars:
   address-groups:
@@ -26,19 +26,19 @@ default-rule-path: /etc/firewallo/suricata
 rule-files:
   - block.rules
 
-# Le regole di firewallo non usano classtype, reference né soglie: così Suricata non dipende da quei file
+# The rules of firewallo use no classtype, reference or threshold: so Suricata does not depend on those files
 classification-file: /dev/null
 reference-config-file: /dev/null
 threshold-file: /dev/null
 
-# Pacchetti dalla coda: verdetto accept per quelli che non corrispondono a una regola drop.
-# fail-open: se la coda si riempie (Suricata troppo lento) i pacchetti passano invece di bloccare la rete.
-# Se Suricata è fermo passano lo stesso, per "bypass" nella regola nft: il menù lo segnala.
+# Packets from the queue: accept verdict for those that match no drop rule.
+# fail-open: if the queue fills up (Suricata too slow) the packets go through instead of blocking the network.
+# If Suricata is stopped they go through as well, thanks to "bypass" in the nft rule: the menu says so.
 nfq:
   mode: accept
   fail-open: yes
 
-# Protocolli riconosciuti (servono alle regole app-layer-protocol del wizard)
+# Protocols to recognize (needed by the app-layer-protocol rules of the wizard)
 app-layer:
   protocols:
     http:
@@ -92,7 +92,7 @@ app-layer:
       enabled: yes
     http2:
       enabled: yes
-    # non usati dal wizard
+    # not used by the wizard
     enip:
       enabled: no
     dnp3:
@@ -100,18 +100,18 @@ app-layer:
     modbus:
       enabled: no
 
-# In linea (IPS) Suricata ricompone il flusso prima di decidere
+# Inline (IPS) Suricata reassembles the stream before deciding
 stream:
   memcap: 64mb
   checksum-validation: no
   inline: auto
-  # Connessioni già aperte quando Suricata parte: passano senza controllo. Suricata 7 altrimenti le blocca
+  # Connections already open when Suricata starts: they go through unchecked. Suricata 7 would block them otherwise
   midstream-policy: ignore
   reassembly:
     memcap: 256mb
     depth: 1mb
 
-# Blocchi e alert in eve.json
+# Blocks and alerts in eve.json
 outputs:
   - eve-log:
       enabled: yes
@@ -125,7 +125,7 @@ outputs:
 
 default-log-dir: /var/log/firewallo/suricata/
 
-# Log di Suricata su file (in background la console non esiste)
+# Log of Suricata to a file (in the background there is no console)
 logging:
   default-log-level: notice
   outputs:
@@ -136,7 +136,7 @@ logging:
         level: info
         filename: suricata.log
 
-# Socket per suricatasc (es. suricatasc -c uptime /run/firewallo-suricata.socket)
+# Socket for suricatasc (e.g. suricatasc -c uptime /run/firewallo-suricata.socket)
 unix-command:
   enabled: yes
   filename: /run/firewallo-suricata.socket

@@ -81,11 +81,11 @@ def build(a):
         for riga in righe:
             m = re.match(r'(drop|reject|alert|pass) (\S+) any any (->|<>) any any (\(.*)', riga)
             if not m or not reti:
-                # Senza traffico scelto nel DPI i blocchi non hanno niente a cui valere
+                # With no traffic chosen in the DPI the blocks have nothing to apply to
                 if not m:
                     o.write(riga)
                 continue
-            # Con il solo protocollo può parlare per primo il server: la regola guarda le due direzioni
+            # With the protocol alone the server may talk first: the rule looks at both directions
             verso = m[3] if 'tls.sni' in m[4] or 'http.host' in m[4] else '<>'
             o.write('%s %s [%s] any %s any any %s\n' % (m[1], m[2], ','.join(reti), verso, m[4]))
     ignorate, n, bloccano = leggi_ignorate(a.ignore), 0, 0
@@ -93,7 +93,7 @@ def build(a):
         for sid, msg, riga in firme(a.rules) if a.mode in ('alert', 'block') else ():
             corpo = riga.split(' ', 1)[1]
             if sid in ignorate or informativa(sid, msg, riga):
-                # Altre firme possono dipendere dal suo flowbit: resta, ma zitta
+                # Other signatures may depend on its flowbit: it stays, but silent
                 if 'flowbits:set' not in riga.replace(' ', ''):
                     continue
                 if 'noalert' not in riga:
@@ -112,15 +112,15 @@ def build(a):
         with open(os.path.join(a.out, nome), 'w') as o:
             o.write(valore + '\n')
     with open(os.path.join(a.out, 'suricata.yaml'), 'w', encoding='utf-8') as o:
-        # Le voci scritte qui prendono il posto di quelle del file incluso
+        # The entries written here replace those of the included file
         o.write('''%%YAML 1.1
 ---
-# Scritto da firewallo-ctl ips: non modificarlo, si perde. Il resto della configurazione è nel file incluso.
+# Written by firewallo-ctl ips: do not edit, changes are lost. The rest of the configuration is in the included file.
 include: %s
 vars:
   address-groups:
     HOME_NET: "[%s]"
-    # any: la direzione la sceglie già la zona, e gli attacchi possono venire anche da una rete interna
+    # any: the zone already chooses the direction, and attacks can come from an internal network too
     EXTERNAL_NET: "any"
     HTTP_SERVERS: "$HOME_NET"
     SMTP_SERVERS: "$HOME_NET"

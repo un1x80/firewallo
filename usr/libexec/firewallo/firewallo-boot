@@ -1,9 +1,9 @@
 #!/bin/bash
-# Avvio della macchina (firewallo.service): carica le regole salvate con saveconf.
-# Se nft le rifiuta non si resta aperti: si parte dalla configurazione in /etc/firewallo.
+# Boot of the machine (firewallo.service): loads the rules saved with saveconf.
+# If nft refuses them the machine must not stay open: it starts from the configuration in /etc/firewallo.
 RULES="/var/lib/firewallo/rules.nft"
 source /usr/share/firewallo/lib/geo.lib
-#Le firme delle regole su siti e app vanno con le regole salvate. Suricata parte dopo
+#The signatures of the rules on sites and apps go with the saved rules. Suricata starts later
 SITES="/var/lib/firewallo/sites"
 [ ! -e "$SITES/saved.rules" ] || cp -p "$SITES/saved.rules" "$SITES/active.rules"
 geo_nft /usr/sbin/nft "$RULES" && exit 0

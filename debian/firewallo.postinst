@@ -1,18 +1,18 @@
 #!/bin/bash
 set -e
-# DPKG_ROOT è valorizzato da dpkg solo quando si installa in una directory diversa da /
+# dpkg sets DPKG_ROOT only when installing in a directory other than /
 R="${DPKG_ROOT:-}"
 SUR="$R/etc/firewallo/suricata"
 
 if [ "$1" = "configure" ]; then
-  # --- Percorsi usati fino alla 27.1~test1 ---
-  rm -f "$R/etc/firewallo/status.log" # ora in /var/log/firewallo
+  # --- Paths used up to 27.1~test1 ---
+  rm -f "$R/etc/firewallo/status.log" # now in /var/log/firewallo
   if [ -d "$R/usr/local/firewallo" ]; then
     find "$R/usr/local/firewallo" -depth -type d -empty -delete
   fi
 
-  # Fino alla 24.9.2 saveconf scriveva in /etc/nftables.conf: quelle regole passano a firewallo.service.
-  # /etc/nftables.conf è del pacchetto nftables e non si tocca.
+  # Up to 24.9.2 saveconf wrote /etc/nftables.conf: those rules move to firewallo.service.
+  # /etc/nftables.conf belongs to the nftables package and is not touched.
   if [ ! -e "$R/var/lib/firewallo/rules.nft" ] && grep -q 'chain lan2fw' "$R/etc/nftables.conf" 2>/dev/null; then
     install -m 600 "$R/etc/nftables.conf" "$R/var/lib/firewallo/rules.nft"
     if [ "$R" = "" ] && deb-systemd-helper --quiet is-enabled nftables.service; then
@@ -22,27 +22,27 @@ if [ "$1" = "configure" ]; then
     echo "firewallo: run start and then saveconf from the menu: until then IPv6 is not filtered."
   fi
 
-  # --- Suricata per il DPI ---
-  # Regole di blocco del wizard: Suricata non parte se il file manca
+  # --- Suricata for the DPI ---
+  # Blocking rules of the wizard: Suricata does not start if the file is missing
   if [ ! -e "$SUR/block.rules" ]; then
     echo "# Regole di firewallo (menu networkdpi-experimental -> Protocol block)" > "$SUR/block.rules"
-    # Fino alla 27.1~test2 erano in /etc/suricata/rules: si copiano tutte, anche quelle scritte a mano
+    # Up to 27.1~test2 they were in /etc/suricata/rules: all of them are copied, the handwritten ones too
     if [ -e "$R/etc/suricata/rules/block.rules" ]; then
       grep -vE '^[[:space:]]*(#|$)' "$R/etc/suricata/rules/block.rules" >> "$SUR/block.rules" || true
     fi
   fi
 
-  # Fino alla 27.1~test2 firewallo sostituiva suricata.service e suricata.yaml: si rimettono quelli del pacchetto suricata.
+  # Up to 27.1~test2 firewallo replaced suricata.service and suricata.yaml: those of the suricata package are put back.
   OLD_UNIT="$R/etc/systemd/system/suricata.service"
   if grep -q 'Installato da firewallo' "$OLD_UNIT" 2>/dev/null || [ -e "$R/var/lib/firewallo/suricata.yaml.md5" ]; then
-    # Quel Suricata lavorava per il DPI di firewallo: adesso lo fa firewallo-suricata.service
+    # That Suricata worked for the DPI of firewallo: now firewallo-suricata.service does
     if [ "$R" = "" ]; then
       deb-systemd-invoke stop suricata.service || true
       deb-systemd-helper disable suricata.service || true
     fi
     if grep -q 'Installato da firewallo' "$OLD_UNIT" 2>/dev/null; then rm -f "$OLD_UNIT"; fi
     YAML="$R/etc/suricata/suricata.yaml"
-    # md5 dei suricata.yaml distribuiti da firewallo; uno modificato dall'utente resta com'è
+    # md5 of the suricata.yaml files shipped by firewallo; one changed by the user stays as it is
     OURS="0f50e1a86a399f2cbd855532d6d07885 7f8bd4f3eeb51a84a7b12d49520eda7c 95826cf292e1b352543c0e7186393dc2 dda1874ee818e653e71bfc1474ea6dba ea19cb31fbe04c1c0d45ecfaac81bffd caf37fbc1c01e6e3e774fe7450737246 $(cat "$R/var/lib/firewallo/suricata.yaml.md5" 2>/dev/null || true)"
     ours() { [ -e "$1" ] && [[ " $OURS " == *" $(md5sum < "$1" | cut -d ' ' -f 1) "* ]]; }
     if ours "$YAML"; then
@@ -59,7 +59,7 @@ if [ "$1" = "configure" ]; then
     fi
     rm -f "$R/var/lib/firewallo/suricata.yaml.md5"
     echo "firewallo: DPI now runs in firewallo-suricata.service; suricata.service is disabled, enable it if you use it for something else"
-    # Il DPI era in uso: continua con il servizio nuovo (lo avvia la parte di debhelper qui sotto)
+    # The DPI was in use: it goes on with the new service (started by the debhelper part below)
     if [ "$R" = "" ] && command -v suricata >/dev/null && grep -q 'jump dpi' /etc/firewallo/filter/dpi; then
       deb-systemd-helper enable firewallo-suricata.service >/dev/null
     fi
@@ -68,12 +68,12 @@ fi
 
 #DEBHELPER#
 
-# La configurazione di adesso è una versione a cui si può tornare (firewallo-ctl version)
+# The present configuration becomes a version to go back to (firewallo-ctl version)
 if [ "$1" = "configure" ] && [ "$R" = "" ]; then
   bash -c '. /usr/share/firewallo/lib/firewallo.lib && version_add "$1"' _ "package${2:+, upgrade from $2}" >/dev/null 2>&1 || true
 fi
 
-# Vuota solo adesso: i file li toglie rm_conffile qui sopra. rmdir non tocca quelle con dentro file dell'utente
+# Empty only now: rm_conffile above removes the files. rmdir does not touch those with files of the user inside
 if [ "$1" = "configure" ]; then
   rmdir "$R/etc/firewallo/lang" 2>/dev/null || true
 fi

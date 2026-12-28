@@ -1,29 +1,29 @@
-#ips.lib: IPS con Suricata. Si carica da firewallo.lib
-#In firewallo.conf: IPS_MODE="alert" (segnala) o "block" (blocca le firme affidabili), vuoto se spento;
-#IPS_ZONES="wan2dmz lan2wan": a Suricata vanno le connessioni aperte in quelle direzioni, risposte comprese.
-#Il Suricata è quello del DPI (coda 0, firewallo-suricata.service): un secondo userebbe il doppio della memoria.
+#ips.lib: IPS with Suricata. Loaded by firewallo.lib
+#In firewallo.conf: IPS_MODE="alert" (report) or "block" (block the reliable signatures), empty if off;
+#IPS_ZONES="wan2dmz lan2wan": the connections opened in those directions go to Suricata, answers included.
+#The Suricata is that of the DPI (queue 0, firewallo-suricata.service): a second one would use twice the memory.
 IPS_DIR=${IPS_DIR:-/var/lib/firewallo/ips}
 IPS_RULES="$IPS_DIR/signatures.rules"
 IPS_IGNORE=${IPS_IGNORE:-/etc/firewallo/suricata/ips-ignore}
 IPS_TOOL=${IPS_TOOL:-/usr/libexec/firewallo/firewallo-ips}
 IPS_TIMER="firewallo-ips.timer"
 IPS_MARK="0x20000000"
-IPS_SKIP_MARK="0x10000000" #"ips off" in una regola: la zona non conta
-NFQUEUE_LIST=${NFQUEUE_LIST:-/proc/net/netfilter/nfnetlink_queue} #code collegate a un programma
-#Configurazione con cui è partito Suricata: se cambia non basta ricaricare le regole
+IPS_SKIP_MARK="0x10000000" #"ips off" in a rule: the zone does not count
+NFQUEUE_LIST=${NFQUEUE_LIST:-/proc/net/netfilter/nfnetlink_queue} #queues attached to a program
+#Configuration Suricata was started with: if it changes, reloading the rules is not enough
 SURICATA_RUN=${SURICATA_RUN:-/run/firewallo-suricata.conf}
 
 ips_zone_ok () { [[ "$1" =~ ^(lan|wan|dmz|vpns|fw)2(lan|wan|dmz|vpns|fw)$ ]] && [ "$1" != fw2fw ] ; }
 ips_on () { [[ "$IPS_MODE" =~ ^(alert|block)$ ]] ; }
-ips_if () { # zona -> elenco di interfacce per nft
+ips_if () { # zone -> list of interfaces for nft
 local i list="" ifs=""
 case "$1" in lan) ifs="${LANIF[*]}" ;; wan) ifs="${WANIF[*]}" ;; dmz) ifs="${DMZIF[*]}" ;; vpns) ifs="${VPNIF[*]}" ;; esac
 for i in $ifs ; do [[ "$list" == *"\"$i\""* ]] || list="$list${list:+, }\"$i\"" ; done
 echo "$list"
 }
 
-#Come systemctl is-active, ma "activating" finché Suricata carica le firme: per systemd è già partito,
-#però non legge ancora la coda e il traffico passa senza controllo
+#Like systemctl is-active, but "activating" while Suricata loads the signatures: for systemd it has already started,
+#but it does not read the queue yet and the traffic goes through unchecked
 suricata_state () {
 local s
 s=$(systemctl is-active $DPI_SERVICE 2>/dev/null)
@@ -31,10 +31,10 @@ s=$(systemctl is-active $DPI_SERVICE 2>/dev/null)
 echo "${s:-inactive}"
 }
 
-#Segna le connessioni nuove delle zone accese e manda a Suricata tutti i loro pacchetti. Come dpi_queue le catene vengono
-#dopo quelle del firewall (priority 10): ci arriva solo quello che è già stato accettato.
-#Una regola può scegliere per sé, con "ips on" o "ips off" (vedi rule.lib): le ha già messo il segno, per questo si chiama dopo i file delle zone.
-ips_chains () { # file con le regole raccolte
+#Marks the new connections of the zones that are on and sends all their packets to Suricata. Like dpi_queue these chains come
+#after those of the firewall (priority 10): only what was already accepted gets there.
+#A rule can choose for itself, with "ips on" or "ips off" (see rule.lib): it has already set the mark, so this is called after the files of the zones.
+ips_chains () { # file with the collected rules
 local z from to local_done="" new="ct state new"
 ips_on || { [ "$IPS_MODE" = "" ] || [ "$IPS_MODE" = off ] || { echo "WRONG RULE SKIPPED: IPS_MODE=\"$IPS_MODE\"" >&2 ; echo "    Error: use alert or block" >&2 ; } ; return 0 ; }
 ! grep -q "ct mark or $IPS_SKIP_MARK accept" "$1" || new="ct state new ct mark and $IPS_SKIP_MARK == 0"
@@ -69,13 +69,13 @@ ips_local () {
 $NFT "add chain inet filter ips_input { type filter hook input priority 10; policy accept; }"
 $NFT "add chain inet filter ips_output { type filter hook output priority 10; policy accept; }"
 }
-#Zone che il firewall acceso manda a Suricata: possono essere diverse dal file finché non si fa apply
+#Zones that the running firewall sends to Suricata: they can differ from the file until apply
 ips_loaded () {
 local c
 for c in dpi_queue ips_input ips_output ; do $NFT list chain inet filter $c 2>/dev/null ; done | sed -nE 's/.*comment "IPS ([a-z0-9]+)".*/\1/p' | sort -u
 }
 
-#Indirizzi da proteggere (HOME_NET): le reti di LAN, DMZ e VPN, come le vede il routing, e quelli del firewall
+#Addresses to protect (HOME_NET): the networks of LAN, DMZ and VPN, as the routing sees them, and those of the firewall
 ips_home () {
 local i
 {
@@ -85,11 +85,11 @@ local i
 } | grep -E '^[0-9a-fA-F:.]+(/[0-9]+)?$' | grep -viE '^(fe80|ff)|/0$' | LC_ALL=C sort -u | paste -sd,
 }
 
-#Serve la configurazione dell'IPS? Anche da spento, finché ci sono zone scelte o il firewall acceso ne manda ancora:
-#i blocchi dei siti devono restare legati alle reti del DPI
+#Is the configuration of the IPS needed? Even when off, as long as zones are chosen or the running firewall still sends some:
+#the blocks of the sites must stay tied to the networks of the DPI
 ips_configured () { ips_on || [ "$IPS_ZONES" != "" ] || $NFT list chain inet filter dpi_queue 2>/dev/null | grep -q "$IPS_MARK" ; }
 
-#Scrive in $IPS_DIR/new le regole e il suricata.yaml da provare
+#Writes in $IPS_DIR/new the rules and the suricata.yaml to test
 ips_build () {
 local home
 home=$(ips_home)
@@ -98,13 +98,13 @@ rm -rf "$IPS_DIR/new" ; mkdir -p -m 700 "$IPS_DIR" && mkdir "$IPS_DIR/new" || re
 "$IPS_TOOL" build --rules "$IPS_RULES" --block "$DPI_RULES" --dpi "$DPI_FILE" --ignore "$IPS_IGNORE" --mode "${IPS_MODE:-off}" \
 	--home "${home:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}" --yaml "$SURICATA_YAML" --classification "$IPS_DIR/classification.config" --out "$IPS_DIR/new"
 }
-#Quelle provate diventano le attive
+#The tested ones become the active ones
 ips_install () {
 sed -i "s|$IPS_DIR/new/|$IPS_DIR/active/|" "$IPS_DIR/new/suricata.yaml" &&
 rm -rf "$IPS_DIR/active" && mv "$IPS_DIR/new" "$IPS_DIR/active"
 }
 
-#Scarica le firme Emerging Threats Open. Se qualcosa non va restano quelle di prima
+#Downloads the Emerging Threats Open signatures. If something is wrong the previous ones stay
 ips_download () {
 local v n old out dl="$IPS_DIR/download"
 v=$(suricata -V 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
@@ -121,7 +121,7 @@ mv "$dl/suricata.rules" "$IPS_RULES" && { [ ! -e "$dl/classification.config" ] |
 rm -rf "$dl"
 }
 
-#Mette Suricata e il timer come dice firewallo.conf. Senza IPS Suricata resta solo se serve al DPI
+#Sets Suricata and the timer as firewallo.conf says. Without the IPS Suricata stays only if the DPI needs it
 ips_sync () {
 if ips_on ; then
 	suricata_apply ips || return 1
@@ -132,7 +132,7 @@ if ips_on ; then systemctl enable --now $IPS_TIMER ; else systemctl disable --no
 return 0
 }
 
-#Avvisi per il menù e per status
+#Warnings for the menu and for status
 ips_status () {
 ips_on || return 0
 case "$(suricata_state)" in

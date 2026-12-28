@@ -18,16 +18,16 @@
 source /usr/share/firewallo/lib/wiz.lib
 source /usr/share/firewallo/lib/firewallo.lib
 
-# Carica le traduzioni
+# Load the translations
 load_translations
 
-#Qui si fanno solo le domande: controlla e scrive la regola firewallo-ctl, lo stesso comando che usa Firewebbo
+#Only questions here: firewallo-ctl checks and writes the rule, the same command Firewebbo uses
 ARGS=()
 echo "$PREROUTING_CONFIG_PROMPT"
 echo ""
 ask_if "$IIF_PROMPT"; IIF=$REPLY
 
-# Il paese si chiede solo per quello che entra da internet
+# The country is asked only for what comes in from the internet
 GEO_PICK=""
 if geo_on && [[ " ${WANIF[*]} " == *" $IIF "* ]]; then
     geo_ask "${GEO_ASK_FROM:-Da dove arriva il traffico?}" || exit 1
@@ -49,7 +49,7 @@ ask_port "$DEST_PORT_PROMPT ${WIZ_SAME_PORT:-[invio = la stessa]}" si
 [ "$REPLY" = "" ] || ARGS+=(toport "$REPLY")
 ask_comment
 
-# Davanti alle altre, come ha sempre fatto: vale la prima regola che corrisponde
+# Before the others, as it always did: the first rule that matches wins
 firewallo-ctl nat dnat "$IIF" "$PROTOCOL" "$DPORT" "$TO" "${ARGS[@]}" log comment "$comment" first &&
     echo "${WIZ_NAT_FILTER:-Il NAT cambia solo la destinazione: il traffico deve passare anche in una regola filter (wan2dmz o wan2lan), con indirizzo e porta del server.}"
 

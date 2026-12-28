@@ -1,7 +1,7 @@
 #!/bin/bash
-# Crea il pacchetto .deb senza root, senza domande e senza sporcare il repository.
-# uso: ./build.sh <directory>     (serve debhelper: apt install --no-install-recommends debhelper)
-# Tutto il resto è in debian/. La versione si cambia solo in debian/changelog.
+# Builds the .deb package without root, without questions and without leaving files in the repository.
+# usage: ./build.sh <directory>     (needs debhelper: apt install --no-install-recommends debhelper)
+# Everything else is in debian/. The version is changed only in debian/changelog.
 set -e
 [ -d "$1" ] || { echo "usage: $0 <output-dir>"; exit 1; }
 if ! dpkg-query -W -f='${Status}' debhelper 2>/dev/null | grep -q 'ok installed'; then
@@ -16,12 +16,12 @@ mkdir "$WORK/firewallo"
 cd "$REPO"
 cp -r debian etc usr CHANGELOG.md "$WORK/firewallo/"
 cd "$WORK/firewallo"
-# Il debhelper di Debian 12 cerca i servizi solo in /lib: gli si fa trovare /usr/lib con un link, tolto subito dopo.
-# Si aggiunge solo alla copia temporanea: in debian/ non serve
+# The debhelper of Debian 12 looks for the services only in /lib: a link lets it find /usr/lib, and is removed right after.
+# Added only to the temporary copy: debian/ does not need it
 if dpkg --compare-versions "$(dpkg-query -W -f='${Version}' debhelper)" lt 13.12; then
   printf '\nexecute_before_dh_installsystemd:\n\tln -s usr/lib debian/firewallo/lib\n\nexecute_after_dh_installsystemd:\n\trm debian/firewallo/lib\n' >> debian/rules
 fi
-# -d: niente controllo di build-essential, qui non si compila niente (debhelper è controllato sopra)
+# -d: no check for build-essential, nothing is compiled here (debhelper is checked above)
 dpkg-buildpackage -d -b -us -uc
 mv "$WORK"/*.deb "$OUT/"
 ls "$OUT"/firewallo_*.deb

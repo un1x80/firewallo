@@ -14,17 +14,17 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program; if not, see <http://www.gnu.org/licenses/>.
-#Domande per un profilo o una regola dell'SD-WAN. Controlla e scrive firewallo-ctl
+#Questions for a profile or a rule of the SD-WAN. firewallo-ctl checks and writes
 source /usr/share/firewallo/lib/wiz.lib
 source /usr/share/firewallo/lib/firewallo.lib
 load_translations
 
-ask() { # domanda -> REPLY senza spazi doppi. Con exit, quit o fine dell'input esce
+ask() { # question -> REPLY without double spaces. Leaves with exit, quit or the end of the input
     read -r -e -p "$1 " || exit 1
     REPLY=$(tr -s ' ' <<< "$REPLY") ; REPLY=${REPLY# } ; REPLY=${REPLY% }
     case "${REPLY,,}" in exit|quit) exit 1 ;; esac
 }
-choose() { # domanda voci... -> CHOSEN, il numero scelto
+choose() { # question items... -> CHOSEN, the chosen number
     local t=$1 i=0 v ; shift
     echo ; echo "$t"
     for v in "$@"; do i=$((i+1)) ; echo "$i) $v" ; done
@@ -65,6 +65,6 @@ else
     set -- rule add "$T" "${ARGS[@]}"
 fi
 ask "${WIZ_SD_COMMENT:-Una nota per ricordarti a cosa serve (invio per non metterla):}" ; [ "$REPLY" = "" ] || set -- "$@" comment "$REPLY"
-#L'uscita dice al menù se c'è qualcosa da attivare
+#The exit status tells the menu if there is something to activate
 firewallo-ctl sdwan "$@" | sed 's/[^.]*firewallo-ctl apply$//'
 exit "${PIPESTATUS[0]}"

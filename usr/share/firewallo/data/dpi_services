@@ -1,11 +1,11 @@
-# Servizi bloccabili dal wizard Suricata (menu networkdpi-experimental -> Protocol block).
-# Formato: Nome|domini separati da spazio   oppure   Nome|@protocollo
-#  - dominio: blocca il dominio e tutti i suoi sottodomini, letto nel nome del sito (SNI TLS e Host HTTP).
-#    "facebook.com" blocca www.facebook.com, non notfacebook.com.
-#  - @protocollo: blocca il protocollo riconosciuto da Suricata (app-layer), su qualunque porta.
-# I servizi passano soprattutto da HTTPS: per bloccarli il traffico deve andare a Suricata (Network dpi Filter)
-# e QUIC (UDP 443) va bloccato, altrimenti il browser non usa TLS su TCP e il nome del sito non si vede.
-# Le app che usano protocolli propri (Telegram, WhatsApp chiamate, giochi) possono passare lo stesso.
+# Services that the Suricata wizard can block (menu networkdpi-experimental -> Protocol block).
+# Format: Name|domains separated by spaces   or   Name|@protocol
+#  - domain: blocks the domain and all its subdomains, read in the name of the site (TLS SNI and HTTP Host).
+#    "facebook.com" blocks www.facebook.com, not notfacebook.com.
+#  - @protocol: blocks the protocol recognized by Suricata (app-layer), on any port.
+# The services mostly use HTTPS: to block them the traffic must go to Suricata (Network dpi Filter)
+# and QUIC (UDP 443) must be blocked, otherwise the browser does not use TLS over TCP and the name of the site cannot be seen.
+# Apps with protocols of their own (Telegram, WhatsApp calls, games) may get through anyway.
 Amazon Prime Video|primevideo.com aiv-cdn.net aiv-delivery.net media-amazon.com
 Apple Music|music.apple.com
 Discord|discord.com discord.gg discordapp.com discordapp.net discord.media

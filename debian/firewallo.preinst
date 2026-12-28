@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-# Una configurazione per iptables: ci si ferma prima di cambiare qualsiasi file
+# A configuration for iptables: stop before changing any file
 CONF="${DPKG_ROOT:-}/etc/firewallo/firewallo.conf"
 # shellcheck disable=SC2016
 if [ -f "$CONF" ] && bash -c '. "$1" ; [ "$NFT" = "" ] && [ "$IPT" != "" ]' preinst "$CONF" >/dev/null 2>&1; then

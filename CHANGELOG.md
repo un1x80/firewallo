@@ -98,6 +98,7 @@ The release notes on GitHub are taken from here.
 - Menus `geoip` (it was `geo`), `sdwan` and `ips` (new in the main menu) rewritten: the state on top, one choice for each line, plain questions
   instead of words of `firewallo-ctl`. At the end they offer to activate the change: with no answer in 50 seconds the previous rules come back.
 - Written in the documentation: `start` deletes all the nftables rules of the machine, those of Docker and fail2ban too. Use a dedicated machine.
+- The comments in the program and in its configuration files are in English. Nothing else changes in those files.
 
 ## 24.9.2 (in testing)
 

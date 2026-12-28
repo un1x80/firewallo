@@ -14,10 +14,10 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program; if not, see <http://www.gnu.org/licenses/>.
-#Decommenta per Debug
+#Uncomment to debug
 #set -x
 
-#Setup preliminare
+#Setup
 ORARIO=`date`
 DIRCONF="/etc/firewallo"
 DIRBIN="/usr/share/firewallo/bin"
@@ -25,16 +25,16 @@ DIRLIB="/usr/share/firewallo/lib"
 source $DIRCONF/firewallo.conf
 source $DIRLIB/wiz.lib
 source $DIRLIB/filter.lib
-#Per ultima: le altre due rileggono firewallo.conf, e LOGF tornerebbe al percorso di prima della 27.1
+#Last one: the other two read firewallo.conf again, and LOGF would go back to the path used before 27.1
 source $DIRLIB/firewallo.lib
-#Menù geoip, sdwan e ips
+#geoip, sdwan and ips menus
 source $DIRLIB/menu.lib
 
-#Editor: quello scelto dall'utente (VISUAL o EDITOR), se no quello del sistema (update-alternatives --config editor)
+#Editor: the one chosen by the user (VISUAL or EDITOR), otherwise that of the system (update-alternatives --config editor)
 choose_editor () {
 local e
 for e in "$VISUAL" "$EDITOR" editor nano vi ; do
-	#Può avere delle opzioni, per esempio "vim -n"
+	#It can have options, for example "vim -n"
 	command -v -- "${e%% *}" > /dev/null || continue
 	[ "$e" != editor ] || e=$(readlink -f "$(command -v editor)")
 	EDITOR=$e ; return
@@ -42,7 +42,7 @@ done
 }
 choose_editor
 
-# Carica il file di traduzione
+# Load the translations
 load_translations() {
     local lang_file="/usr/share/firewallo/lang/firewallo.lang.$LANG"
     if [[ -f "$lang_file" ]]; then
@@ -53,25 +53,25 @@ load_translations() {
     fi
 }
 
-#Funzione che apre in editor il contenuto di /etc/network/interfaces 
+#Opens /etc/network/interfaces in the editor
 networking () {
 		$EDITOR /etc/network/interfaces
 }
 
-#Apre in editor le impostazioni del kernel. /etc/sysctl.conf da Debian 13 non viene più letto al boot
+#Opens the kernel settings in the editor. Since Debian 13 /etc/sysctl.conf is no longer read at boot
 sysctl  () {
     	$EDITOR /etc/sysctl.d/firewallo.conf
 }
 
-#Funzione che apre in editor il file di conf fi firewallo
+#Opens the configuration file of firewallo in the editor
 conf () {
   		$EDITOR $DIRCONF/firewallo.conf
 }
 
-#Funzione di editing del table Filter
+#Editing of the filter table
 filter () {
 
-banner_show #Visualizza il banner
+banner_show #Show the banner
 echo " --- FILTER MENU ---"
 MENU="
 fw2fw	fw2lan		fw2wan		fw2vpns		fw2dmz		\
@@ -86,26 +86,26 @@ select opt in $MENU ; do
 	if [ "$opt" = "exit" ] ; then
 		main 
 	else
-        #Legge $opt
+        #Read $opt
 		read_variables "$opt"
-		# Avvia la gestione delle porte
+		# Start the port manager
 		manage_ports "$opt"
     fi 
 done
 }
 
-#Funzione di editing manuale del table Nat
+#Manual editing of the nat table
 nat  () {
-banner_show #Visualizza il banner 
+banner_show #Show the banner
 show_wizard_nat
 }
 
-#Funzione di editing manuale del mangle
+#Manual editing of the mangle table
 mangle  () {
 		$EDITOR	$DIRCONF/mangle/firewallo.mangle
 }
 
-#Funzione di editing manuale del routing
+#Manual editing of the routing
 route  () {
 local opt words n
 PS3="route: "
@@ -117,63 +117,63 @@ select opt in "list" "add" "del" "edit" "script" "exit" ; do
 			set -f ; firewallo-ctl route add $words ; set +f ;;
 		del) firewallo-ctl route ; read -r -p "${ROUTE_ASK_DEL:-Numero da togliere:} " n ; firewallo-ctl route del "$n" ;;
 		edit) $EDITOR "$ROUTE_FILE" ;;
-		script) $EDITOR $DIRCONF/route/firewallo.route ;; #comandi propri, eseguiti a ogni start
+		script) $EDITOR $DIRCONF/route/firewallo.route ;; #the user's own commands, run at each start
 		exit) break ;;
 	esac
 done
 }
 
-#Funzione di start di Firewallo
+#Start of Firewallo
 start () {
 check_process_firewallo || exit 1 ;
 /usr/libexec/firewallo/firewallo.nft start
 }
 
-#Funzione di stop di Firewallo
+#Stop of Firewallo
 stop () {
 check_process_firewallo || exit 1 ;
 /usr/libexec/firewallo/firewallo.nft stop
 
 }
 
-#Funzione di restart 
-#Niente stop prima: aprirebbe il firewall. Con nftables start sostituisce le regole in un colpo solo
+#Restart
+#No stop first: it would open the firewall. With nftables start replaces the rules in one step
 restart () {
 start
 }
 
-#Funzione di reset 
+#Reset
 reset () {
 check_process_firewallo || exit 1 ;
 /usr/libexec/firewallo/firewallo.nft reset
 }
-#Funzione di visualizzazione dello status
+#Shows the status
 status () {
 less $LOGF
 }
 
-#Funzione di list delle regole 
+#Lists the rules
 rules () {
 { echo "#################NFT RULESET##################" ; rules_list ; } | less
 main
 }
 
-#Funzione di salvataggio delle regole ed enable del servizio su systemd
+#Saves the rules and enables the systemd service
 saveconf () {
-#Regole di "firewallo-ctl apply" non ancora confermate: il restart qui sotto le renderebbe definitive
+#Rules of "firewallo-ctl apply" not confirmed yet: the restart below would make them final
 if apply_pending ; then
 	save_rules ; read -p "${PRESS_ENTER:-Premi invio per continuare...}" OK ; return
 fi
-restart #Mi assicuro che il firewall sia startato se no che regole salvo.
+restart #Make sure the firewall is started, otherwise there are no rules to save.
 echo "Save the running rules to $RULES_SAVED and load them at startup."
 save_rules
 echo "Press Any key to continue ...."
 read OK
 }
 
-# Funzione per monitorare i log con Ctrl+C che uccide solo journalctl
+# Follows the logs; Ctrl+C stops only journalctl
 log_filter () { 
-    banner_show #Visualizza il banner 
+    banner_show #Show the banner
 
     echo "$SELECT_CHAIN_TO_VIEW"
 
@@ -189,7 +189,7 @@ log_filter () {
     
     local testo
     select opt in "${MENU[@]}"; do
-        #Le regole NAT scritte con firewallo-ctl nei log hanno il nome dell'azione, non della catena
+        #In the logs the NAT rules written with firewallo-ctl have the name of the action, not of the chain
         case "$opt" in
             PREROUTING) testo='PREROUTING\|DNAT :' ;;
             POSTROUTING) testo='POSTROUTING\|SNAT :\|MASQUERADE :' ;;
@@ -197,34 +197,34 @@ log_filter () {
         esac
         if [ "$opt" = "EXIT" ]; then
             echo "Exit from filter."
-            break  # Esci dal ciclo
+            break  # Leave the loop
 
         elif [ "$opt" = "nothing" ] && [ "$1" = "live" ]; then	
-            # Mostra tutti i log in modalità live
+            # Show all the logs live
             journalctl -k -f | less
 
         elif [ "$1" = "live" ] && [ "$opt" != "nothing" ]; then
-            # Filtra i log live con grep
+            # Filter the live logs with grep
 			echo "Logging $1 $opt --- Press Ctrl+C to exit"
-            log_live "$testo" &  # Esegui in background
-            PID=$!  # Salva il PID
-            trap "echo 'Exit From Log ...'; kill $PID" SIGINT  # Cattura Ctrl+C
-            wait $PID  # Aspetta che il processo termini
+            log_live "$testo" &  # Run in the background
+            PID=$!  # Keep the PID
+            trap "echo 'Exit From Log ...'; kill $PID" SIGINT  # Catch Ctrl+C
+            wait $PID  # Wait for the process to end
 			main
         elif [ "$1" != "live" ] && [ "$opt" != "nothing" ]; then
-            # Mostra i log dall'inizio di una determinata data
+            # Show the logs from a given date
             journalctl -k --since "$1" | grep -- "$testo" | less
 
         elif [ "$1" != "live" ] && [ "$opt" = "nothing" ]; then
-            # Mostra tutti i log dall'inizio di una determinata data
+            # Show all the logs from a given date
             journalctl -k --since "$1" | less
         fi
     done
 }
 
-# Funzione per selezionare il tipo di log
+# Chooses the kind of log
 logs () {
-    banner_show #Visualizza il banner
+    banner_show #Show the banner
 
     echo "$SELECT_LOG_TYPE"
     MENU1=("EXIT" "live" "1 week ago" "1 day ago" "1 hour ago" "1 minute ago" )
@@ -239,7 +239,7 @@ logs () {
 }
 
 show_netdpi () {
-banner_show #Visualizza il banner
+banner_show #Show the banner
 function show_menu {
     echo ""
     echo "======================================"
@@ -255,12 +255,12 @@ function show_menu {
     echo -n "Select an option: "
 }
 
-# Funzioni per le diverse opzioni
+# The options
 #function filter_wizard {
 #    $DIRBIN/wiz/magic_filter.sh
 #}
 
-#Regole su siti e app: gli stessi comandi di firewallo-ctl
+#Rules on sites and apps: the same commands as firewallo-ctl
 function sites_menu {
     local n
     case "$1" in
@@ -282,28 +282,28 @@ function sites_menu {
 
 
 
-# Ciclo principale del menu
+# Main loop of the menu
 while true
 do
-    banner_show #Visualizza il banner
+    banner_show #Show the banner
     show_menu
     read option
 
     case $option in
         1)
-            banner_show #Visualizza il banner
+            banner_show #Show the banner
             sites_menu list
             ;;
         2)
-            banner_show #Visualizza il banner 
+            banner_show #Show the banner
             sites_menu add
             ;;
         3)
-            banner_show #Visualizza il banner
+            banner_show #Show the banner
             sites_menu change
             ;;
         4)
-            banner_show #Visualizza il banner
+            banner_show #Show the banner
             ips
             ;;
         q)
@@ -315,14 +315,14 @@ do
             ;;
     esac
 
-    # Pausa per permettere la lettura del messaggio
+    # Pause to let the message be read
     echo -n "Press Enter to continue..."
     read
 done
 }
 
 show_wizard_nat () {
-banner_show #Visualizza il banner
+banner_show #Show the banner
 function show_menu_nat {
     echo " "
     echo "======================================"
@@ -336,21 +336,21 @@ function show_menu_nat {
     echo -n "Select an option: "
 }
 
-# Funzioni per le diverse opzioni
+# The options
 function nat_prerouting_wizard {
-    banner_show #Visualizza il banner 
+    banner_show #Show the banner
 	$DIRBIN/wiz/magic_nat_prerouting.sh
 }
 
 function nat_postrouting_wizard {
-    banner_show #Visualizza il banner 
+    banner_show #Show the banner
 	$DIRBIN/wiz/magic_nat_postrouting.sh
 }
 function edit_manual_nat {
 	$EDITOR $DIRCONF/nat/firewallo.nat
 }
 
-# Ciclo principale del menu
+# Main loop of the menu
 while true
 do
     show_menu_nat
@@ -363,29 +363,29 @@ do
             ;;
 	    3)  edit_manual_nat
 	        ;;
-	    q)  echo "Exit" # da testare se funziona
+	    q)  echo "Exit" # to be tested
             break
             ;;
         *)  echo "Select right Option!."
             ;;
     esac
 
-    # Pausa per permettere la lettura del messaggio
+    # Pause to let the message be read
     echo -n "Press Enter to continue..."
     read
 done
 }
 export_conf () {
-    # Imposta la variabile per la data e l'ora corrente nel formato YYYYMMDD-HHMMSS
+    # Date and time as YYYYMMDD-HHMMSS
     local data_odierna_ora=$(date +"%Y%m%d-%H%M%S")
 
-    # Nome del file tar.gz
+    # Name of the tar.gz file
     local nome_file="firewallo-conf-${data_odierna_ora}.tar.gz"
 
-    # Crea il backup della directory /etc/firewallo nella directory corrente
+    # Back up /etc/firewallo to the current directory
     tar -czf "$nome_file" /etc/firewallo
 
-    # Verifica se il comando tar ha avuto successo
+    # Did tar succeed?
     if [[ $? -eq 0 ]]; then
         echo " $(pwd)/$nome_file"
         echo "Press Any key to continue ...."
@@ -398,34 +398,34 @@ export_conf () {
 
 }
 restore_conf() {
-    # Cerca i file di backup chiamati firewallo-conf-*.tar.gz nella directory corrente
+    # Look for backup files called firewallo-conf-*.tar.gz in the current directory
     local files=($(ls firewallo-conf-*.tar.gz 2>/dev/null))
 
-    # Se non ci sono file di backup, informa l'utente e termina la funzione
+    # With no backup files, say so and return
     if [[ ${#files[@]} -eq 0 ]]; then
         echo "$NO_BACKUP"
         return 1
     fi
 
-    # Mostra un menu con i file trovati
+    # Show a menu with the files found
     echo "$SELECT_FILE_RESTORE"
     for i in "${!files[@]}"; do
         echo "$((i+1)). ${files[$i]}"
     done
 
-    # Chiede all'utente di scegliere un'opzione
+    # Ask to choose one
     read -p "$SELECT_NUMBER_BCK" scelta
 
-    # Verifica che l'input sia valido
+    # Is the input valid?
     if ! [[ "$scelta" =~ ^[0-9]+$ ]] || ((scelta < 1 || scelta > ${#files[@]})); then
         echo "$INVALID_SELECTION_MSG"
         return 1
     fi
 
-    # Ottiene il nome del file selezionato
+    # Name of the chosen file
     local file_selezionato="${files[$((scelta-1))]}"
 
-    # Chiede conferma all'utente
+    # Ask for confirmation
     read -p "$CONFIRM_RESTORE" conferma
 
     if [[ "$conferma" != "s" && "$conferma" != "S" && "$conferma" != "y" && "$conferma" != "Y" ]]; then
@@ -433,13 +433,13 @@ restore_conf() {
         return 1
     fi
 
-    # La configurazione di adesso resta fra le versioni
+    # The present configuration is kept among the versions
     version_add "${VERSIONS_BEFORE_RESTORE:-prima di restore_conf}" > /dev/null
 
-    # Estrae il backup sovrascrivendo /etc/firewallo (nel tar i percorsi iniziano con etc/firewallo)
+    # Extract the backup over /etc/firewallo (in the tar the paths start with etc/firewallo)
     tar -xzf "$file_selezionato" -C /
 
-    # Verifica se il comando tar ha avuto successo
+    # Did tar succeed?
     if [[ $? -eq 0 ]]; then
         echo "$RESTORED_OK $file_selezionato"
         echo "Press Any key to continue ...."
@@ -452,7 +452,7 @@ restore_conf() {
     fi
 }
 
-#Versioni della configurazione: elenco, file, differenze, ritorno a una versione
+#Versions of the configuration: list, files, differences, going back to one
 versions () {
     local n v prima scelta f conferma PS3 file=()
     color_text "blue" "${VERSIONS_HEADER:-   N  DATA              FILE CAMBIATI (TESTO)}"
@@ -472,7 +472,7 @@ versions () {
         echo "0) ${VERSIONS_OPT_BACK:-Tornare al menù}"
         read -r -p "#? " scelta || return 0
         case "$scelta" in
-            1)  #Confronto con la versione di prima
+            1)  #Compare with the version before
                 prima=""
                 for v in $(version_list) ; do [ "$v" -ge "$n" ] || prima=$v ; done
                 if [ "$prima" = "" ] ; then
@@ -497,7 +497,7 @@ versions () {
         esac
     done
 }
-#Mostra l'uscita di firewallo-ctl version, o il messaggio $1 se è vuota: less su niente sembra un guasto
+#Shows the output of firewallo-ctl version, or the message $1 if it is empty: less with nothing in it looks like a fault
 versions_less () {
     local testo vuoto=$1
     shift
@@ -505,7 +505,7 @@ versions_less () {
     if [ "$testo" = "" ] ; then echo "$vuoto" ; else less <<< "$testo" ; fi
 }
 
-#Funzione principale
+#Main function
 main () {
 banner_show 
 echo "EDITOR: $EDITOR --- MENU MAIN ---"
@@ -515,7 +515,7 @@ dpi_status
 sites_status
 ips_status
 
-#Opzioni del menu
+#Options of the menu
 MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions geoip sdwan ips exit"
 select opt in $MENU ; do 
 	if [ "$opt" = "networking" ] ; then
@@ -531,13 +531,13 @@ select opt in $MENU ; do
 	elif [ "$opt" = "mangle" ] ; then
         mangle ; main
 	elif [ "$opt" = "start" ] ; then
-        start ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #starto attendo e leggo invio per tornare
+        start ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #start, wait, and read enter to go back
 	elif [ "$opt" = "stop" ] ; then
-        stop ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #idem come sopra
+        stop ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #same as above
 	elif [ "$opt" = "restart" ] ; then 
-        restart ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #idem come sopra
+        restart ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #same as above
     elif [ "$opt" = "reset" ] ; then 
-        reset ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #idem come sopra
+        reset ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #same as above
 	elif [ "$opt" = "route" ] ; then
         route ; main
 	elif [ "$opt" = "geoip" ] ; then
@@ -563,7 +563,7 @@ select opt in $MENU ; do
     elif [ "$opt" = "versions" ] ; then
 		versions ; main
 	elif [ "$opt" = "exit" ] ; then
-        if save_status > /dev/null ; then #Avviso prima di uscire se c'è da salvare
+        if save_status > /dev/null ; then #Warn before leaving if there is something to save
             read -r -p "${SAVE_EXIT_CONFIRM:-Modifiche non salvate: uscire lo stesso? [s/N] }" ANS
             case "$ANS" in [sSyY]*) ;; *) main ;; esac
         fi
@@ -573,10 +573,10 @@ select opt in $MENU ; do
 done
 }
 
-# Definisco altezza e larghezza
+# Height and width
 rows=30
 cols=100
-# Ridimensiono il terminale
+# Resize the terminal
 echo -e "\e[8;${rows};${cols}t"
-#Lancio finalmente il main in stile C
+#Finally run main, C style
 main

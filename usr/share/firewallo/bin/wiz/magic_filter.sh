@@ -19,21 +19,21 @@
 source /usr/share/firewallo/lib/wiz.lib
 source /usr/share/firewallo/lib/firewallo.lib
 
-# Carica le traduzioni
+# Load the translations
 load_translations
 
-# Seleziona la catena se non ti viene passata
+# Choose the chain if it was not given
 if [ "$1" = "" ] ; then
     select_chain
 else
     CHAIN_SELECTED=$1
 fi
 
-#Qui si fanno solo le domande: controlla e scrive la regola firewallo-ctl, lo stesso comando che usa Firewebbo
+#Only questions here: firewallo-ctl checks and writes the rule, the same command Firewebbo uses
 ARGS=()
 
-# Indirizzo, vuoto per tutti
-ask_addr() { # domanda from|to
+# Address, empty for all
+ask_addr() { # question from|to
     local a FAM
     while read -r -e -p "$1 ${WIZ_EMPTY_ALL:-[invio = tutti]} " a || exit 1; do
         case "${a,,}" in exit|quit) exit 1 ;; "") return ;; esac
@@ -41,13 +41,13 @@ ask_addr() { # domanda from|to
         handle_error "$INVALID_SADDR"
     done
 }
-# Il paese si chiede solo dalla parte di internet: gli indirizzi di LAN, DMZ e VPN non ne hanno uno
+# The country is asked only on the internet side: the addresses of LAN, DMZ and VPN have none
 if geo_on && [[ "$CHAIN_SELECTED" == wan2* ]]; then
     geo_ask "${GEO_ASK_FROM:-Da dove arriva il traffico?}" || exit 1
 fi
 if [ "$GEO_PICK" != "" ]; then ARGS+=(from "geo:$GEO_PICK"); else ask_addr "$SOURCE_ADDR_PROMPT" from; fi
 
-# Mostra il menu per la scelta del protocollo (tcp o udp)
+# Menu to choose the protocol (tcp or udp)
 while true; do
     echo ""
     echo "$PROTOCOL_PROMPT"
@@ -61,7 +61,7 @@ while true; do
     esac
 done
 
-ask_port() { # domanda errore
+ask_port() { # question error
     while read -r -e -p "$1" PORT || exit 1; do
         PORT=${PORT:-any}
         [ "$PORT" = any ] || port_ok "$PORT" && return

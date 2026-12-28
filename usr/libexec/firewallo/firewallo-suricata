@@ -1,13 +1,13 @@
 #!/bin/bash
-# Avvia Suricata per firewallo-suricata.service. Con l'IPS usa la configurazione scritta da ips.lib, altrimenti quella del DPI.
+# Starts Suricata for firewallo-suricata.service. With the IPS it uses the configuration written by ips.lib, otherwise that of the DPI.
 source /usr/share/firewallo/lib/firewallo.lib
 conf=$SURICATA_YAML
 if ips_configured ; then
-	#Gli indirizzi possono essere cambiati dall'ultima volta. Se non si riesce a riscriverle, le regole di prima vanno bene
+	#The addresses may have changed since last time. If the rules cannot be written again, the previous ones are fine
 	ips_build && ips_install
 	[ ! -s "$IPS_DIR/active/suricata.yaml" ] || conf="$IPS_DIR/active/suricata.yaml"
 fi
-#Le firme delle regole su siti e app: a parte, così cambiano senza riprovare quelle dell'IPS
+#The signatures of the rules on sites and apps: kept apart, so they change without testing those of the IPS again
 sites_file
 echo "$conf $SITES_ACTIVE" > "$SURICATA_RUN"
 exec /usr/bin/suricata -D -q 0 -c "$conf" -s "$SITES_ACTIVE" --pidfile /run/firewallo-suricata.pid

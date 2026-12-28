@@ -1,23 +1,23 @@
 # shellcheck shell=bash
-#Paesi nelle regole. La caricano firewallo.lib e firewallo-boot
-#Nei file si scrive "geo saddr IT,FR tcp dport 22 counter accept" (anche daddr, e != per tutti tranne quelli): al caricamento
-#diventa una regola per IPv4 e una per IPv6, con gli indirizzi nei set geo4_FR_IT e geo6_FR_IT. Gli elenchi stanno in $GEO_DIR,
-#un file per paese: i set si riempiono da lì, nelle regole salvate restano vuoti (sono grandi, e si aggiornano da soli).
+#Countries in the rules. Loaded by firewallo.lib and firewallo-boot
+#In the files it is written "geo saddr IT,FR tcp dport 22 counter accept" (daddr too, and != for everybody but those): when loaded
+#it becomes one rule for IPv4 and one for IPv6, with the addresses in the sets geo4_FR_IT and geo6_FR_IT. The lists are in $GEO_DIR,
+#one file for each country: the sets are filled from there, in the saved rules they stay empty (they are large, and are updated by themselves).
 GEO_DIR="/var/lib/firewallo/geo"
 GEO_TIMER="firewallo-geo.timer"
 GEO_NAMES="/usr/share/firewallo/data/countries"
-GEO_URL=${GEO_URL:-https://download.db-ip.com/free/dbip-country-lite-%s.csv.gz} #%s: anno-mese
+GEO_URL=${GEO_URL:-https://download.db-ip.com/free/dbip-country-lite-%s.csv.gz} #%s: year-month
 GEO_RE='(^|[[:space:]])geo[[:space:]]+(saddr|daddr)[[:space:]]+(!=[[:space:]]*)?([A-Za-z]{2}(,[A-Za-z]{2})*)([[:space:]]|$)'
 
-#Si accendono con GEOIP="yes" in firewallo.conf (firewallo-ctl geo on). Da spente le regole restano nei file e non si caricano
+#Turned on with GEOIP="yes" in firewallo.conf (firewallo-ctl geo on). When off the rules stay in the files and are not loaded
 geo_on () { [ "$GEOIP" = yes ] ; }
 geo_rules_count () { cat "$DIRCONF"/filter/*2* "$DIRCONF/nat/firewallo.nat" <(grep -v "^ *#" "$DIRCONF/route/rules" 2>/dev/null | sed -E "s/ (from|to) geo:/ geo saddr /") 2>/dev/null | grep -cE '^[^#]*[" ]geo +(saddr|daddr) ' ; }
 
 geo_known () { [[ "$1" =~ ^[A-Z]{2}$ ]] && { [ -s "$GEO_DIR/4/$1" ] || [ -s "$GEO_DIR/6/$1" ] ; } ; }
 
-#Testo di una regola -> GEO_RULES (una o due regole) e GEO_SETS, i set che usano. Con GEO_ERR la regola non si carica:
-#con un elenco vuoto "tutti tranne IT" vorrebbe dire tutti
-geo_expand () { # testo ["4" per il NAT, che è solo IPv4]
+#Text of a rule -> GEO_RULES (one or two rules) and GEO_SETS, the sets they use. With GEO_ERR the rule is not loaded:
+#with an empty list "everybody but IT" would mean everybody
+geo_expand () { # text ["4" for the NAT, which is IPv4 only]
 local text=$1 fams=${2:-4 6} f out c cc="" name m
 GEO_RULES=() ; GEO_SETS="" ; GEO_ERR=""
 [[ ! "$text" =~ (^|[[:space:]])ip[[:space:]]+(saddr|daddr) ]] || fams=4
@@ -36,16 +36,16 @@ for f in $fams ; do
 done
 [ "$GEO_ERR" = "" ]
 }
-geo_set () { # nome [tabella] -> comando che lo crea
+geo_set () { # name [table] -> command that creates it
 echo "add set ${2:-inet filter} $1 { type ipv${1:3:1}_addr; flags interval; auto-merge; }"
 }
-#Set geo nello standard input (comandi "add set" oppure elenco di nft) -> "inet filter geo4_IT". Il NAT ha i suoi, in "ip nat"
+#geo sets in the standard input ("add set" commands or a list of nft) -> "inet filter geo4_IT". The NAT has its own, in "ip nat"
 geo_sets () {
 awk '$1 == "table" { t = $2 " " $3 }
 $1 == "add" && $2 == "set" && $5 ~ /^geo[46](_[A-Z][A-Z])+$/ { print $3, $4, $5 }
 $1 == "set" && $2 ~ /^geo[46](_[A-Z][A-Z])+$/ { print t, $2 }' | sort -u
 }
-#Comandi che riempiono i set di geo_sets. Con "vuota" prima li svuotano
+#Commands that fill the sets of geo_sets. With "vuota" they empty them first
 geo_elements () {
 local table name c f
 while read -r f table name ; do
@@ -56,7 +56,7 @@ while read -r f table name ; do
 	done
 done
 }
-#nft -f di un file di regole, con i set riempiti nella stessa operazione. Se gli elenchi non vanno le regole si caricano lo stesso
+#nft -f of a file of rules, with the sets filled in the same step. If the lists are not good the rules are loaded anyway
 geo_nft () { # nft file
 [ "$(geo_sets < "$2")" != "" ] || { "$1" -f "$2" ; return ; }
 { cat "$2" ; echo ; geo_sets < "$2" | geo_elements ; } | "$1" -f - && return 0
@@ -64,19 +64,19 @@ echo "geo: lists of addresses not loaded" >&2
 "$1" -f "$2"
 }
 
-#Set geo delle regole attive
+#geo sets of the active rules
 geo_loaded () { $NFT -t list sets 2>/dev/null | geo_sets ; }
 geo_date () { cat "$GEO_DIR/month" 2>/dev/null ; }
 
-#Il timer serve solo se una regola usa un paese
+#The timer is needed only if a rule uses a country
 geo_service () { # yes|no
 if [ "$1" = yes ] ; then systemctl is-enabled --quiet $GEO_TIMER || systemctl enable --now --no-block $GEO_TIMER
 elif [ -d "$GEO_DIR" ] ; then ! systemctl is-enabled --quiet $GEO_TIMER || systemctl disable --now $GEO_TIMER ; fi > /dev/null 2>&1
 return 0
 }
 
-#Scarica gli elenchi del mese (il primo del mese possono mancare: valgono quelli di prima) e aggiorna i set attivi.
-#Se qualcosa non va restano quelli che ci sono. Stampa l'errore
+#Downloads the lists of the month (on the first day they may be missing: the previous ones are used) and updates the active sets.
+#If something is wrong the present ones stay. Prints the error
 geo_download () {
 local tmp month url err="" n
 mkdir -p "$GEO_DIR" && tmp=$(mktemp -d "$GEO_DIR/new.XXXXXX") || { echo "cannot write in $GEO_DIR" ; return 1 ; }
@@ -88,7 +88,7 @@ for month in "$(date +%Y-%m)" "$(date -d "$(date +%Y-%m-15) -1 month" +%Y-%m)" ;
 	else err="curl or wget is missing" ; fi
 	[ "$err" != "" ] || break
 done
-#Solo righe fatte come ci si aspetta: finiscono in un comando di nft
+#Only lines made as expected: they end up in an nft command
 if [ "$err" = "" ] ; then
 	mkdir "$tmp/4" "$tmp/6"
 	n=$(gzip -dc "$tmp/gz" 2>/dev/null | tr -d '"\r' | awk -F, -v d="$tmp" '
@@ -113,7 +113,7 @@ fi
 rm -rf "$tmp"
 [ "$err" = "" ] || { echo "$(head -1 <<< "$err")" ; return 1 ; }
 }
-#Riempie di nuovo i set attivi, in un colpo solo
+#Fills the active sets again, in one step
 geo_refresh () {
 local sets
 sets=$(geo_loaded) && [ "$sets" != "" ] || return 0
@@ -121,7 +121,7 @@ geo_elements vuota <<< "$sets" | $NFT -f - 2>&1 | grep -o 'Error: .*' | head -1
 [ "${PIPESTATUS[1]}" = 0 ]
 }
 
-#Avvisi per il menù e per status
+#Warnings for the menu and for status
 geo_status () {
 local sets name empty="" out
 if ! geo_on ; then
@@ -136,14 +136,14 @@ out=$(geo_date)
 [ "$out" = "" ] || [ "$(( ( $(date +%s) - $(date -d "$out-01" +%s) ) / 86400 ))" -lt 75 ] || color_text "yellow" "${GEO_OLD:-Elenchi dei paesi vecchi (firewallo-ctl geo update):} $out"
 }
 
-#Paesi con un nome o un codice che contiene il testo: "IT Italia"
+#Countries with a name or a code that contains the text: "IT Italia"
 geo_search () {
 local col=3
 [ "$LANG" != it ] || col=2
 grep -v '^#' "$GEO_NAMES" | awk -F'|' -v c=$col -v t="$1" 'BEGIN { t = tolower(t) } t == "" || index(tolower($1), t) || index(tolower($2), t) || index(tolower($3), t) { print $1 "  " $c }'
 }
-#Domanda dei menù -> GEO_PICK: vuoto per tutti, IT,FR oppure !IT. Torna 1 se finisce l'input
-geo_ask () { # domanda
+#Question of the menus -> GEO_PICK: empty for all, IT,FR or !IT. Returns 1 at the end of the input
+geo_ask () { # question
 local n text c ok
 GEO_PICK=""
 while : ; do

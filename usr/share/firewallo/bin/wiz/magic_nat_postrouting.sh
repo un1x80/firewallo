@@ -18,16 +18,16 @@
 source /usr/share/firewallo/lib/wiz.lib
 source /usr/share/firewallo/lib/firewallo.lib
 
-# Carica le traduzioni
+# Load the translations
 load_translations
 
-#Qui si fanno solo le domande: controlla e scrive la regola firewallo-ctl, lo stesso comando che usa Firewebbo
+#Only questions here: firewallo-ctl checks and writes the rule, the same command Firewebbo uses
 echo "$POSTROUTING_CONFIG_PROMPT"
 echo ""
 ask_ip "$SRCIP_MASK_PROMPT" si; SRC=$REPLY
 ask_if "$OIF_PROMPT"; OIF=$REPLY
 
-# Mostra il menu per la scelta del tipo di masquerading
+# Menu to choose the kind of masquerading
 while true; do
     echo ""
     echo "$MASQUERADE_PROMPT"
@@ -41,7 +41,7 @@ while true; do
     esac
 done
 
-# Senza porta vale per tutto il traffico; con la porta serve il protocollo
+# Without a port it applies to all the traffic; with a port the protocol is needed
 ask_port "$PORT_PROMPT" si; DPORT=$REPLY
 if [ "$DPORT" != "" ]; then
     ask_protocol
@@ -49,7 +49,7 @@ if [ "$DPORT" != "" ]; then
 fi
 ask_comment
 
-# Davanti alle altre, come ha sempre fatto: vale la prima regola che corrisponde
+# Before the others, as it always did: the first rule that matches wins
 firewallo-ctl nat "$@" log comment "$comment" first
 
 echo "PRESS ENTER TO CONTINUE..." ; read ENTER

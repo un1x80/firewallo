@@ -22,9 +22,9 @@ DIRLIB="/usr/share/firewallo/lib"
 source $DIRCONF/firewallo.conf
 source $DIRLIB/firewallo.lib
 
-#Dichiaro gli array delle varie interfacce
+#Declare the arrays of the interfaces
 ctrl_if(){
-#Vedo se la variabile è dichiarata come array e se no la dichiaro
+#If the variable is not already an array, declare it
 ARRAYTEST=$(declare -p WANIF 2> /dev/null | grep  "declare \-a")
 if [ "$ARRAYTEST" = "" ] ; then
 	WANIF=($WANIF)
@@ -89,17 +89,17 @@ echo "_______________________"
 
 
 
-#Limite dei log che chiunque può provocare da fuori: vale solo per la scrittura, il pacchetto fa la stessa fine
+#Limit for the logs that anybody can cause from outside: only for the writing, the packet ends the same way
 LOG_LIMIT="limit rate 10/second burst 50 packets"
 
 start () {
-#Attribuzione delle interfacce
+#Interfaces of each zone
 echo "### $ORARIO Start Firewall"
 
-#Eseguo lo script per le rotte (parte che non comptete propriamente al firewall ma introdotta per scelta storica)
+#Run the script of the routes (not really a job of the firewall, it is here for historical reasons)
 /bin/bash 	$DIRCONF/route/firewallo.route
 
-#Abilita il forwarding se non lo è già
+#Turn on forwarding if it is not on yet
 if [ -e /proc/sys/net/ipv4/ip_forward ] ; 			then
     echo 1 > /proc/sys/net/ipv4/ip_forward
 fi
@@ -117,32 +117,32 @@ if [ -e /proc/sys/net/ipv4/conf/all/accept_source_route ] ; 	then
 fi
 
 
-#Le regole non si caricano una alla volta: si raccolgono in FILEREGOLE e nft le carica tutte insieme alla fine
+#The rules are not loaded one at a time: they are collected in FILEREGOLE and nft loads them all together at the end
 FILEREGOLE=$(mktemp)
 
-#Aggiunge una regola al file. Gli elenchi (nft list ...) si eseguono subito
+#Adds a rule to the file. The lists (nft list ...) are run at once
 raccogli () {
 if [ "$1" = "list" ] ; then
 	command /usr/sbin/nft "$@"
 else
-	#La tabella è inet: ogni catena vale per IPv4 e IPv6. Le regole scritte per le versioni fino alla 24.9.2 dicono "ip filter"
+	#The table is inet: each chain works for IPv4 and IPv6. The rules written for versions up to 24.9.2 say "ip filter"
 	local regola="$*"
 	while [[ "$regola" =~ ^(.*(rule|chain|set|map|element)[[:space:]]+)ip6?([[:space:]]+filter[[:space:]].*)$ ]] ; do
 		regola="${BASH_REMATCH[1]}inet${BASH_REMATCH[3]}"
 	done
-	#"ips on|off" e "sdwan nome": vedi rule.lib. Le condizioni di tutte le regole verso la WAN servono a sdwan_filter
+	#"ips on|off" and "sdwan name": see rule.lib. sdwan_filter needs the conditions of all the rules towards the WAN
 	if [[ "$regola" =~ ^(add|insert)[[:space:]]+rule[[:space:]]+inet[[:space:]]+filter[[:space:]]+([a-z]+2[a-z]+)[[:space:]]+(.*)$ ]] ; then
 		local verbo=${BASH_REMATCH[1]} catena=${BASH_REMATCH[2]} testo=${BASH_REMATCH[3]}
 		if rule_choices "$testo" ; then
 			testo=$R_TEXT ; rule_mark ; regola="$verbo rule inet filter $catena $R_TEXT"
-			#Con "only" il traffico non deve uscire da un'altra parte: se la linea non c'è la regola non si carica
+			#With "only" the traffic must not go out anywhere else: if the line is missing the rule is not loaded
 			if [ "$R_ONLY" != "" ] && sdwan_on && { [[ ! "$catena" =~ ^(lan|dmz|vpns)2wan$ ]] || ! grep -qE "^@?[0-9]+\|$R_LINE\|" "$SDWAN_RUN.new" 2>/dev/null ; } ; then
 				echo "WRONG RULE SKIPPED: $*"$'\n'"    Error: there is no profile or line called '$R_LINE'" >&2 ; return
 			fi
 		fi
 		[[ ! "$catena" =~ ^(lan|dmz|vpns)2wan$ ]] || printf '%s\t%s\t%s\t%s\t%s\n' "$catena" "$verbo" "$R_LINE" "$R_ONLY" "$(tr '\t\n' '  ' <<< "$testo")" >> $FILEREGOLE.linee
 	fi
-	#Un paese: una regola per IPv4 e una per IPv6, e i set con gli indirizzi (li riempie carica_regole)
+	#A country: one rule for IPv4 and one for IPv6, and the sets with the addresses (filled by carica_regole)
 	if [[ "$regola" =~ $GEO_RE ]] && [[ "$regola" =~ rule[[:space:]]+(inet[[:space:]]+filter|ip[[:space:]]+(nat|mangle))[[:space:]] ]] ; then
 		local nome tabella="inet filter" solo=""
 		[[ "${BASH_REMATCH[1]}" != ip* ]] || { tabella="ip ${BASH_REMATCH[2]}" ; solo=4 ; }
@@ -154,12 +154,12 @@ else
 		printf '#REGOLA\n%s\n' "${GEO_RULES[@]}" >> $FILEREGOLE
 		return
 	fi
-	#La riga #REGOLA separa un comando dall'altro: serve a carica_regole per togliere solo quello sbagliato
+	#The line #REGOLA separates one command from the next: carica_regole needs it to remove only the wrong one
 	printf '#REGOLA\n%s\n' "$regola" >> $FILEREGOLE
 fi
 }
 
-#Da qui in poi nft, /usr/sbin/nft, /sbin/nft (lo stesso programma, /sbin è un link) e $NFT chiamano raccogli
+#From here on nft, /usr/sbin/nft, /sbin/nft (the same program, /sbin is a link) and $NFT call raccogli
 nft () {
 raccogli "$@"
 }
@@ -170,8 +170,8 @@ raccogli "$@"
 raccogli "$@"
 }
 
-#Esegue un file di configurazione qui dentro e non in una nuova bash, altrimenti non vedrebbe raccogli
-#Le parentesi tonde servono a non sporcare le variabili di start
+#Runs a configuration file in here and not in a new bash, which would not see raccogli
+#The round brackets keep the variables of start clean
 esegui () {
 (
 unset WANIF LANIF DMZIF
@@ -180,19 +180,19 @@ source "$@"
 )
 }
 
-#Scrive le prime $1 regole di FILEREGOLE
+#Writes the first $1 rules of FILEREGOLE
 prime_regole () {
 awk -v n="$1" '/^#REGOLA$/ {c++} c <= n' $FILEREGOLE
 }
 
 nft_vero () { command /usr/sbin/nft "$@" ; }
 
-#Controlla le regole prima di toccare il firewall, poi le carica tutte insieme.
-#Una regola sbagliata non ferma l'avvio: si toglie, si avvisa e si caricano tutte le altre.
+#Checks the rules before touching the firewall, then loads them all together.
+#A wrong rule does not stop the start: it is removed, reported, and all the others are loaded.
 carica_regole () {
 local BUONE=0 ERRATA MEZZO ERRORE
 while ! command /usr/sbin/nft -c -f $FILEREGOLE 2> /dev/null ; do
-	#Cerco la prima regola sbagliata dividendo a metà: BUONE sono giuste, fino a ERRATA c'è l'errore
+	#Look for the first wrong rule by halves: up to BUONE they are right, the error is within ERRATA
 	ERRATA=$(grep -c '^#REGOLA$' $FILEREGOLE)
 	while [ $((ERRATA - BUONE)) -gt 1 ] ; do
 		MEZZO=$(((ERRATA + BUONE) / 2))
@@ -203,7 +203,7 @@ while ! command /usr/sbin/nft -c -f $FILEREGOLE 2> /dev/null ; do
 		fi
 	done
 	ERRORE=$(prime_regole $ERRATA | command /usr/sbin/nft -c -f - 2>&1 | grep -o 'Error: .*' | head -1)
-	#Le prime 5 creano tabella e catene di base: se falliscono il problema è nft, non una regola
+	#The first 5 create the table and the base chains: if they fail the problem is nft, not a rule
 	if [ $ERRATA -le 5 ] ; then
 		echo "ERROR: nft does not work, rules not loaded. $ERRORE" >&2
 		return 1
@@ -218,24 +218,24 @@ togli_catene_vuote
 geo_nft nft_vero $FILEREGOLE
 }
 
-#Scarta chi arriva da una zona fingendo un indirizzo di una zona più fidata: dalla WAN un indirizzo che sta
-#in LAN o DMZ, dalla DMZ uno che sta in LAN. Decide la tabella di routing, non LANRANGE.
-#Le VPN non contano: con wg-quick anche i pacchetti del peer, che arrivano dalla WAN, hanno la rotta sul tunnel.
+#Drops who comes from a zone faking an address of a more trusted one: from the WAN an address that is
+#in LAN or DMZ, from the DMZ one that is in the LAN. The routing table decides, not LANRANGE.
+#The VPNs do not count: with wg-quick the packets of the peer too, which come from the WAN, have their route on the tunnel.
 antispoof () {
 $NFT "add chain inet filter antispoof { type filter hook prerouting priority -160; policy accept; }"
 antispoof_da "${WANIF[*]}" "${LANIF[*]} ${DMZIF[*]}"
 antispoof_da "${DMZIF[*]}" "${LANIF[*]}"
 }
-antispoof_da () { # interfacce_da interfacce_fidate
+antispoof_da () { # interfaces_from trusted_interfaces
 local da i src fidate
 for da in $1 ; do
 	fidate=""
 	for i in $2 ; do
-		#Un'interfaccia messa in due zone non si controlla contro se stessa
+		#An interface in two zones is not checked against itself
 		[[ " $1 " == *" $i "* || "$fidate" == *"\"$i\""* ]] || fidate="$fidate${fidate:+, }\"$i\""
 	done
 	[ "$fidate" = "" ] && continue
-	#Gli indirizzi fe80:: ci sono su ogni interfaccia: la rotta non dice da dove arrivano
+	#The fe80:: addresses are on every interface: the route does not say where they come from
 	for src in "meta nfproto ipv4" "ip6 saddr != fe80::/10" ; do
 	$NFT "add rule inet filter antispoof iifname $da $src fib saddr oifname { $fidate } $LOG_LIMIT log prefix \"SPOOF_DROP : \" flags all"
 	$NFT "add rule inet filter antispoof iifname $da $src fib saddr oifname { $fidate } counter drop"
@@ -243,10 +243,10 @@ for da in $1 ; do
 done
 }
 
-#Limiti contro i flood dalla WAN, per indirizzo di origine (SRC) e di destinazione (DST). Spenti se in firewallo.conf non ci sono.
-#Stanno prima di tutto il resto, quindi valgono anche per i ping e le connessioni già aperte. "ct direction original": contano solo
-#i pacchetti delle connessioni aperte da fuori, non le risposte a quelle aperte da LAN e DMZ (un download non è un flood).
-#La destinazione è quella che si vede da internet, prima del DNAT.
+#Limits against floods from the WAN, by source (SRC) and destination (DST) address. Off if they are not in firewallo.conf.
+#They come before everything else, so they also apply to pings and open connections. "ct direction original": only the packets of
+#connections opened from outside count, not the answers to those opened from LAN and DMZ (a download is not a flood).
+#The destination is the one seen from the internet, before the DNAT.
 dos () {
 local tipo verso var val rate burst nome i lista="" v4 v6 k4 k6
 for i in ${WANIF[*]} ; do [[ "$lista" == *"\"$i\""* ]] || lista="$lista${lista:+, }\"$i\"" ; done
@@ -267,7 +267,7 @@ for tipo in $DOS_TYPES ; do
 			ICMP) v4="meta l4proto icmp" ; v6="meta l4proto ipv6-icmp" ;;
 			IP) v4="" ; v6="" ;;
 		esac
-		#In IPv6 chi attacca ha a disposizione almeno una /64: conta come un indirizzo solo
+		#In IPv6 an attacker has at least a /64: it counts as one address
 		if [ $verso = SRC ] ; then k4="ip saddr" ; k6="ip6 saddr & ffff:ffff:ffff:ffff::" ; else k4="ip daddr" ; k6="ip6 daddr" ; fi
 		if [ "$DOS_CATENA" = "" ] ; then
 			DOS_CATENA=yes
@@ -285,8 +285,8 @@ for tipo in $DOS_TYPES ; do
 done
 }
 
-#Toglie le catene senza regole e i salti che ci portano: un pacchetto ci entrerebbe e tornerebbe indietro uguale.
-#Una catena nominata in qualsiasi altra riga (per esempio un jump scritto a mano) resta.
+#Removes the chains without rules and the jumps to them: a packet would go in and come back the same.
+#A chain named in any other line (for example a handwritten jump) stays.
 togli_catene_vuote () {
 awk -v catene="$CHAINS" '
 BEGIN { n = split(catene, c, /[ \t\n]+/) ; for (i = 1 ; i <= n ; i++) zona[c[i]] = 1 }
@@ -295,12 +295,12 @@ BEGIN { n = split(catene, c, /[ \t\n]+/) ; for (i = 1 ; i <= n ; i++) zona[c[i]]
 	if ($0 ~ /^add chain inet filter [a-z0-9_]+$/ ||
 	    $0 ~ /^add rule inet filter (INPUT|FORWARD|OUTPUT)[ \t]+(iifname [^ \t]+[ \t]+)?(oifname [^ \t]+[ \t]+)?counter jump[ \t]+[a-z0-9_]+$/) nome = $NF
 }
-#Primo giro: segno i nomi usati dalle altre righe
+#First pass: note the names used by the other lines
 NR == FNR { if (nome == "") { n = split($0, p, /[^A-Za-z0-9_]+/) ; for (i = 1 ; i <= n ; i++) usata[p[i]] = 1 } ; next }
-#Secondo giro: scrivo tutto tranne le catene mai nominate
+#Second pass: write everything but the chains that are never named
 !(nome in zona) || (nome in usata)
 ' $FILEREGOLE $FILEREGOLE > $FILEREGOLE.ok
-#Se qualcosa non torna si caricano le regole con tutte le catene, come prima
+#If something is not right the rules are loaded with all the chains, as before
 if [ -s $FILEREGOLE.ok ] && command /usr/sbin/nft -c -f $FILEREGOLE.ok 2> /dev/null ; then
 	mv $FILEREGOLE.ok $FILEREGOLE
 else
@@ -309,7 +309,7 @@ fi
 }
 
 echo "Flushing policies and setting up new policies for chains...... "
-#Replica della struttura classica di iptables 
+#Same structure as classic iptables
 $NFT "flush ruleset"
 $NFT "add table inet filter"
 $NFT "add chain inet filter INPUT { type filter hook input priority 0; policy drop; }"
@@ -320,7 +320,7 @@ $NFT "add rule inet filter INPUT  iifname \"lo\" counter accept"
 $NFT "add rule inet filter OUTPUT oifname \"lo\" counter accept"
 antispoof
 dos
-#IPV6="no" in firewallo.conf: tutto IPv6 bloccato
+#IPV6="no" in firewallo.conf: all IPv6 blocked
 if [ "$IPV6" = "no" ] ; then
 	for CAT in INPUT FORWARD OUTPUT ; do
 	$NFT "add rule inet filter $CAT meta nfproto ipv6 counter drop"
@@ -354,9 +354,9 @@ sites_nft
 fi
 
 ############################
-#DPI: catene dpi e dpi_queue, vedi dpi_chains in firewallo.lib.
-#La connessione si segna con ct mark: a Suricata vanno andata e risposte, altrimenti non legge il nome del sito.
-#Le regole di filter/dpi scritte dalle versioni precedenti continuano a funzionare.
+#DPI: chains dpi and dpi_queue, see dpi_chains in firewallo.lib.
+#The connection is marked with a ct mark: Suricata needs both directions, otherwise it cannot read the name of the site.
+#The rules of filter/dpi written by previous versions still work.
 dpi_chains
 if [ "$DEBUG" = "yes" ] ; then 
 $NFT "add rule inet filter stato ct state related,established 									log prefix \"ACCEPT state related-established:\"	counter accept"
@@ -393,14 +393,14 @@ for dns in $DNS1 $DNS2 $DNS3 $DNS4; do
     if [[ $dns =~ ^[0-9a-fA-F:]*:[0-9a-fA-F:.]*$ ]] ; then
 		        add_dns_rules_nft $dns ip6
     elif ! [[ $dns =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        #Salto il DNS errato: uscire qui lascerebbe le policy in DROP senza regole di accesso
+        #Skip a wrong DNS: leaving here would keep the policies on DROP with no access rules
         echo "Error: Invalid DNS address $dns (skipped)" >&2
 	else
 		        add_dns_rules_nft $dns
 	fi
 done
 
-#ELENCO CONTROLLATO IL 10/09/2024
+#LIST CHECKED ON 2024-09-10
 ROOTSERV="198.41.0.4 199.9.14.201 192.33.4.12 199.7.91.13 192.203.230.10 192.5.5.241 192.112.36.4 198.97.190.53 192.36.148.17 192.58.128.30 193.0.14.129 199.7.83.42 202.12.27.33"
 for i in $ROOTSERV ; do
 $NFT "add rule inet filter dnserv ip saddr $i tcp dport 53 log prefix \"ACCEPT dnserv rootsrv $i :\" 		counter accept"
@@ -410,7 +410,7 @@ $NFT "add rule inet filter dnserv ip daddr $i udp dport 53 log prefix \"ACCEPT d
 done
 
 #####################
-######ICMP RULEZ#####
+######ICMP RULES#####
 #####################
 ICMPaccept="destination-unreachable source-quench time-exceeded parameter-problem"
 
@@ -425,14 +425,14 @@ $NFT "add rule inet filter ping_good icmp type echo-reply $LOG_LIMIT log prefix 
 $NFT "add rule inet filter ping_good icmp type echo-reply counter accept"
 #limit rate 90/minute burst 5 packets counter accept
 
-#IPv6 non funziona senza questi: errori, MTU, e i messaggi con cui trova i vicini e il router (solo dalla stessa rete, hoplimit 255)
+#IPv6 does not work without these: errors, MTU, and the messages used to find neighbours and router (only from the same network, hoplimit 255)
 $NFT "add rule inet filter icmp_good icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } ip6 hoplimit 255 counter accept"
 $NFT "add rule inet filter icmp_good icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr { ::, fe80::/10 } counter accept"
 $NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
 $NFT "add rule inet filter ping_good icmpv6 type { echo-request, echo-reply } $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
 $NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } counter accept"
 $NFT "add rule inet filter ping_good icmpv6 type { echo-request, echo-reply } counter accept"
-#Indirizzo IPv6 dal provider (DHCPv6)
+#IPv6 address from the provider (DHCPv6)
 for wanifs in ${WANIF[*]} ; do
 $NFT "add rule inet filter INPUT iifname $wanifs ip6 saddr fe80::/10 udp sport 547 udp dport 546 counter accept"
 $NFT "add rule inet filter OUTPUT oifname $wanifs ip6 daddr ff02::1:2 udp sport 546 udp dport 547 counter accept"
@@ -442,10 +442,10 @@ done
 #FILTER CHAINS ATTRIBUTION IN FORWARD
 #$NFT "add rule inet filter FORWARD counter jump dpi"			###
 $NFT "add rule inet filter FORWARD counter jump stato"		###
-#Pacchetti che non appartengono a nessuna connessione
+#Packets that belong to no connection
 $NFT "add rule inet filter FORWARD ct state invalid $LOG_LIMIT log prefix \"INVALID_DROP : \" flags all"
 $NFT "add rule inet filter FORWARD ct state invalid counter drop"
-#DNS e ping da LAN, DMZ e VPN, mai dalla WAN. Dalla DMZ solo verso WAN e DMZ: verso la LAN decide dmz2lan
+#DNS and pings from LAN, DMZ and VPN, never from the WAN. From the DMZ only to WAN and DMZ: towards the LAN dmz2lan decides
 for i in ${LANIF[*]} $VPNIF ; do
 $NFT "add rule inet filter FORWARD iifname $i counter jump dnserv"
 $NFT "add rule inet filter FORWARD iifname $i counter jump ping_good"
@@ -579,7 +579,7 @@ $NFT "add rule inet filter FORWARD iifname \"lo\" log prefix \"ACCEPTED FORWARD 
     done
 	
 
-#STAR DELLE REGOLE
+#START OF THE RULES
 CHAINS0="lan2wan lan2dmz lan2lan lan2vpns lan2fw \
 wan2wan wan2dmz wan2lan wan2vpns wan2fw          \
 dmz2wan dmz2dmz dmz2lan dmz2vpns dmz2fw          \
@@ -614,10 +614,10 @@ if [ "$?" != "0" ] ; then
 fi
 geo_service $(grep -qE '^add set [a-z]+ [a-z]+ geo[46]_' $FILEREGOLE && echo yes || echo no)
 rm -f $FILEREGOLE
-#Rotte statiche: dopo le regole, se queste non si caricano non cambia niente
+#Static routes: after the rules, if these are not loaded nothing changes
 route_load
 sdwan_load
-#Firme delle regole su siti e app: come le rotte
+#Signatures of the rules on sites and apps: like the routes
 sites_load
 echo "Firewall setting are finish...                                  ...OK"
 }
@@ -662,40 +662,40 @@ echo "##############END RESET################"
 }
 
 
-#Se il log non si può scrivere (disco pieno o in sola lettura) il firewall deve partire lo stesso
+#If the log cannot be written (disk full or read-only) the firewall must start anyway
 mkdir -p "$(dirname "$LOGF")" 2> /dev/null
 ( : > "$LOGF" ) 2> /dev/null || LOGF=/dev/null
 
-#Errori di questo avvio, per mostrarli a schermo
+#Errors of this start, to show them on the screen
 ERRORI=$(mktemp)
 trap 'rm -f "$ERRORI"' EXIT
 
-#start, stop e reset dal menù valgono come scelta definitiva: le regole di prima di "firewallo-ctl apply" non tornano più
+#start, stop and reset from the menu are a final choice: the rules from before "firewallo-ctl apply" do not come back
 [ "$FIREWALLO_APPLY" = yes ] || case "$1" in start|stop|reset) rm -f "$APPLY_PREV" "$ROUTE_PREV" "$SDWAN_PREV" "$SITES_PREV" ;; esac
 
 case "$1" in
    'start')
-	#Con una vecchia configurazione per iptables mi fermo prima di toccare le regole attive
+	#With an old configuration for iptables stop before touching the active rules
 	if [ "$NFT" = "" ] ; then
 		color_text "red" "ERROR: NFT= is missing in $DIRCONF/firewallo.conf (iptables is no longer supported). Rules not changed."
 		exit 1
 	fi
-	check_conf #solo avvisi, non blocca l'avvio
+	check_conf #only warnings, it does not stop the start
 	ctrl_if ""
 	printf "\nStarting firewall..."
-				#Scrivo qualche appunto xchè non lo uso frequentemente.
-				#>(...) è una process substitution che crea un processo secondario.
-				#tee $ERRORI copia l'output di errore nel file $ERRORI.
-				#2> > assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
-				#questo per avere l'errore dentro status.log a terminale e anche su $ERRORI per il red_cross_check.
+				#Some notes, because this is not used often.
+				#>(...) is a process substitution, it creates a second process.
+				#tee $ERRORI copies the error output to the file $ERRORI.
+				#2> > sends the output of tee to stdout again, so it ends up in status.log
+				#this way the error is in status.log, on the terminal and also in $ERRORI for red_cross_check.
 	start "" > $LOGF 2> >(tee $ERRORI >&1)
 	ESITO=$?
-	wait $! #aspetto che tee abbia finito di scrivere gli errori
+	wait $! #wait for tee to finish writing the errors
 	if [ "$ESITO" = "0" ] ; then
 	printf "... ok $(green_check_mark)\n"
-		#Con "firewallo-ctl apply" la versione nasce al confirm
+		#With "firewallo-ctl apply" the version is made by confirm
 		[ "$FIREWALLO_APPLY" = yes ] || version_add > /dev/null 2>&1
-		#Controlla se ci sono errori nonostante lo start
+		#Check for errors even if the start went through
 		CHECK=$(cat $ERRORI)
 		if [ "$CHECK" != "" ] ; then
 			echo "$(red_cross_mark) Started with configuration errors listed below see Option n°13 for complete Status!"
@@ -703,22 +703,22 @@ case "$1" in
 		fi
 	else
 	printf "... error $(red_cross_mark)\n"
-		#Dico anche perché
+		#Say why, too
 		color_text "red" "$(cat $ERRORI)"
 		exit 1
 	fi
 ;;
    'stop')
 	printf "\nTerminating firewall..."
-				#Scrivo qualche appunto xchè non lo uso frequentemente.
-				#>(...) è una process substitution che crea un processo secondario.
-				#tee $ERRORI copia l'output di errore nel file $ERRORI.
-				#2> > assicura che l'output di tee venga reindirizzato nuovamente a stdout, quindi verrà stampanto in status.log
-				#questo per avere l'errore dentro status.log a terminale e anche su $ERRORI per il red_cross_check.
+				#Some notes, because this is not used often.
+				#>(...) is a process substitution, it creates a second process.
+				#tee $ERRORI copies the error output to the file $ERRORI.
+				#2> > sends the output of tee to stdout again, so it ends up in status.log
+				#this way the error is in status.log, on the terminal and also in $ERRORI for red_cross_check.
 	stop "" > $LOGF 2> >(tee $ERRORI >&1)
 	if [ "$?" = "0" ] ; then
 	printf "... ok $(green_check_mark)\n"
-		#Controlla se ci sono errori nonostante lo start
+		#Check for errors even if the start went through
 		CHECK=$(cat $ERRORI)
 		if [ "$CHECK" != "" ] ; then
 			echo "$(red_cross_mark) Stopped with configuration errors listed below see Option n°13 for complete Status!"
@@ -729,7 +729,7 @@ case "$1" in
 	fi
 ;;
     'restart')
-    #Niente stop prima: aprirebbe il firewall per un momento. Le regole nuove sostituiscono le vecchie in un colpo solo
+    #No stop first: it would open the firewall for a moment. The new rules replace the old ones in one step
     $0 start
 ;;
     'reset')

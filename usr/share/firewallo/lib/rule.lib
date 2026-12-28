@@ -1,10 +1,10 @@
 # shellcheck shell=bash
-#Scelte dentro una regola del firewall: "ips on|off" e "sdwan <profilo|linea> [only]". La carica firewallo.lib
-#Nei file si scrive "tcp dport 443 ips on sdwan riserva only counter accept". Al caricamento "ips" diventa un ct mark (vedi ips_chains), che vale
-#al posto della zona, e "sdwan" sparisce dal filtro: la linea la sceglie una regola in mangle con le stesse condizioni (vedi sdwan_filter).
-RULE_PRE='^(([^"]*"[^"]*")*[^"]*[[:space:]]|)' #fin qui le virgolette sono chiuse: un commento "ips on" non conta
+#Choices inside a rule of the firewall: "ips on|off" and "sdwan <profile|line> [only]". Loaded by firewallo.lib
+#In the files it is written "tcp dport 443 ips on sdwan riserva only counter accept". When loaded "ips" becomes a ct mark (see ips_chains), used
+#instead of the zone, and "sdwan" disappears from the filter: the line is chosen by a rule in mangle with the same conditions (see sdwan_filter).
+RULE_PRE='^(([^"]*"[^"]*")*[^"]*[[:space:]]|)' #up to here the quotes are closed: a comment "ips on" does not count
 
-#Testo di una regola -> R_TEXT senza quelle parole, R_IPS, R_LINE, R_ONLY
+#Text of a rule -> R_TEXT without those words, R_IPS, R_LINE, R_ONLY
 rule_choices () {
 R_TEXT=$1 ; R_IPS="" ; R_LINE="" ; R_ONLY=""
 if [[ "$R_TEXT" =~ ${RULE_PRE}ips[[:space:]]+(on|off)[[:space:]]+(.*)$ ]] ; then
@@ -15,7 +15,7 @@ if [[ "$R_TEXT" =~ ${RULE_PRE}sdwan[[:space:]]+([a-zA-Z][a-zA-Z0-9_-]{0,14})[[:s
 fi
 [ "$R_IPS$R_LINE" != "" ]
 }
-#Mette in R_TEXT il segno per l'IPS, prima di accept
+#Puts the mark for the IPS in R_TEXT, before accept
 rule_mark () {
 local m=$IPS_MARK
 [ "$R_IPS" != "" ] && ips_on || return 0
@@ -24,8 +24,8 @@ local m=$IPS_MARK
 R_TEXT="${BASH_REMATCH[1]}ct mark set ct mark or $m accept${BASH_REMATCH[3]}"
 }
 
-#Testo di una regola, senza "add rule ..." -> MATCH, solo le condizioni, per la tabella ip mangle; MATCH_VERDICT; MATCH_LIMIT se ha un limite.
-#MATCH_ERR se lì non si può scrivere
+#Text of a rule, without "add rule ..." -> MATCH, only the conditions, for the table ip mangle; MATCH_VERDICT; MATCH_LIMIT if it has a limit.
+#MATCH_ERR if it cannot be written there
 rule_match () {
 local out
 MATCH="" ; MATCH_VERDICT="" ; MATCH_LIMIT="" ; MATCH_ERR=""
@@ -56,7 +56,7 @@ out=$(awk '{
 }' <<< "$1")
 IFS='|' read -r MATCH_VERDICT MATCH_LIMIT MATCH_ERR MATCH <<< "$out"
 }
-#nft accetta la regola in mangle? -> altrimenti RULE_ERR. Si prova in una tabella a parte
+#Does nft accept the rule in mangle? -> otherwise RULE_ERR. Tried in a separate table
 rule_mangle_ok () {
 local s
 RULE_ERR=""
@@ -70,7 +70,7 @@ RULE_ERR=$(grep -o 'Error: .*' <<< "$RULE_ERR" | head -1) ; RULE_ERR=${RULE_ERR#
 return 1
 }
 
-#Regole dei file che fanno una scelta: "zona|on oppure off|nome|only|testo"
+#Rules of the files that make a choice: "zone|on or off|name|only|text"
 rule_chosen () {
 local f line
 for f in "$DIRCONF"/filter/*2* ; do

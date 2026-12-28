@@ -1,16 +1,16 @@
 # shellcheck shell=bash
-#Rotte statiche. La carica firewallo.lib
-#$ROUTE_FILE è scritto dall'utente. Con start e apply le righe giuste passano in $ROUTE_RUN, le rotte attive; save le copia in
-#$ROUTE_SAVED per l'avvio. firewallo-route.service le rimette quando un'interfaccia cade e torna: il kernel le toglie.
-#Le rotte di firewallo si riconoscono dal numero di protocollo: le altre non si toccano mai.
+#Static routes. Loaded by firewallo.lib
+#$ROUTE_FILE is written by the user. With start and apply the right lines go to $ROUTE_RUN, the active routes; save copies them to
+#$ROUTE_SAVED for the boot. firewallo-route.service puts them back when an interface goes down and up: the kernel removes them.
+#The routes of firewallo are recognized by the protocol number: the others are never touched.
 ROUTE_FILE="$DIRCONF/route/static"
 ROUTE_RUN="/run/firewallo/routes"
 ROUTE_SAVED="/var/lib/firewallo/routes"
-ROUTE_PREV="$APPLY_DIR/previous.routes" #rotte di prima di "firewallo-ctl apply", come $APPLY_PREV
+ROUTE_PREV="$APPLY_DIR/previous.routes" #routes from before "firewallo-ctl apply", like $APPLY_PREV
 ROUTE_PROTO=71
 ROUTE_SERVICE="firewallo-route.service"
 
-#Rotta scritta a parole -> R_FAM R_DEST R_VIA R_DEV R_METRIC, oppure R_ERR
+#Route in words -> R_FAM R_DEST R_VIA R_DEV R_METRIC, or R_ERR
 route_words () {
 local FAM gw="" err
 R_ERR="" ; R_FAM="" ; R_DEST=$1 ; R_VIA="" ; R_DEV="" ; R_METRIC=""
@@ -31,7 +31,7 @@ elif ! addr_ok "$R_DEST" ; then R_ERR="wrong network '$R_DEST'" ; return 1 ; fi
 [ "$gw" = "" ] || [ "$gw" = "$FAM" ] || { R_ERR="network and gateway must be both IPv4 or both IPv6" ; return 1 ; }
 [[ "${R_VIA,,}" != fe80:* ]] || [ "$R_DEV" != "" ] || { R_ERR="a fe80:: gateway needs dev <interface>" ; return 1 ; }
 if [ $FAM = ip6 ] ; then R_FAM=6 ; R_METRIC=${R_METRIC:-1024} ; [ "$R_METRIC" != 0 ] || R_METRIC=1024 ; else R_FAM=4 ; R_METRIC=${R_METRIC:-0} ; fi
-#Rete e gateway come li scrive il kernel, per confrontarli: si prova in una rete isolata, quella vera non si tocca
+#Network and gateway as the kernel writes them, to compare them: tried in an isolated network, the real one is not touched
 if [ "$R_DEST" != default ] ; then
 	err=$(unshare -n sh -c 'ip link set lo up ; ip -$1 route add "$2" dev lo proto $3 2>&1 && ip -$1 route show proto $3' _ $R_FAM "$R_DEST" $ROUTE_PROTO)
 	case "$err" in ""|Error*|RTNETLINK*) R_ERR="wrong network '$R_DEST': ${err#Error: }" ; return 1 ;; esac
@@ -45,7 +45,7 @@ fi
 return 0
 }
 
-#File -> "numero|famiglia|rete|gateway|interfaccia|metrica|commento", per una riga sbagliata "numero|errore|motivo|riga"
+#File -> "number|family|network|gateway|interface|metric|comment", for a wrong line "number|errore|reason|line"
 route_parse () { # file
 local line text comment n=0 seen="" key w
 while IFS= read -r line || [ "$line" != "" ] ; do
@@ -63,14 +63,14 @@ while IFS= read -r line || [ "$line" != "" ] ; do
 	else echo "$n|errore|${R_ERR//|/ }|$text" ; fi
 done < <(cat "$1" 2>/dev/null)
 }
-route_text () { # rete gateway interfaccia metrica
+route_text () { # network gateway interface metric
 local m=" metric $4"
 [ "$4" != 0 ] || m=""
-[ "$4" != 1024 ] || [[ "$1$2" != *:* ]] || m="" #quella che il kernel dà da solo a IPv6
+[ "$4" != 1024 ] || [[ "$1$2" != *:* ]] || m="" #the one the kernel gives to IPv6 by itself
 echo "$1${2:+ via $2}${3:+ dev $3}$m"
 }
 
-#Rotte di firewallo che il kernel sta usando: "famiglia|rete|metrica gateway|interfaccia"
+#Routes of firewallo that the kernel is using: "family|network|metric gateway|interface"
 route_kernel () {
 local f
 for f in 4 6 ; do
@@ -80,9 +80,9 @@ for f in 4 6 ; do
 		print f "|" $1 "|" m " " via "|" dev }'
 done
 }
-#Interfaccia della rete in cui sta un gateway. Non la si lascia scegliere al kernel: con una rotta di default senza gateway (PPPoE)
-#per lui ogni gateway si raggiunge da lì, e quando cade la LAN il traffico per una sede uscirebbe su internet
-route_dev () { # famiglia gateway
+#Interface of the network a gateway is in. The kernel must not choose it: with a default route without gateway (PPPoE)
+#it thinks every gateway is reached from there, and when the LAN goes down the traffic for an office would go out to the internet
+route_dev () { # family gateway
 ip -$1 route show match "$2" 2>/dev/null | awk '
 	$1 != "default" && !/ via / {
 		len = split($1, p, "/") > 1 ? p[2] : 128
@@ -90,14 +90,14 @@ ip -$1 route show match "$2" 2>/dev/null | awk '
 	}
 	END { print dev }'
 }
-route_active () { # famiglia rete gateway interfaccia metrica, dall'array have
+route_active () { # family network gateway interface metric, from the array have
 local h=${have["$1|$2|$5"]} dev=$4
 [ "$h" != "" ] && [ "${h%|*}" = "$3" ] || return 1
 [ "$dev" != "" ] || dev=$(route_dev "$1" "$3")
 [ "${h#*|}" = "$dev" ]
 }
 
-#Mette nel kernel le rotte di $ROUTE_RUN e toglie quelle di firewallo che non ci sono più
+#Puts the routes of $ROUTE_RUN in the kernel and removes those of firewallo that are gone
 route_sync () (
 local -A have want
 local f dest via dev metric key val err
@@ -117,7 +117,7 @@ while IFS='|' read -r f dest via dev metric ; do
 	if [ "$key" = "" ] ; then
 		err="the gateway is not in a network of the firewall (if it is right, add dev <interface>)"
 	else
-		#add e non replace: una rotta di altri uguale resta com'è
+		#add and not replace: an equal route of somebody else stays as it is
 		err=$(ip -$f route add "$dest" ${via:+via "$via"} dev "$key" metric "$metric" proto $ROUTE_PROTO 2>&1) && continue
 	fi
 	case "$err" in *"File exists"*) err="there is already a route of the system for this network, give another metric" ;; esac
@@ -126,14 +126,14 @@ done < <(cat "$ROUTE_RUN" 2>/dev/null)
 return 0
 )
 
-#Il servizio serve solo se ci sono rotte. --no-block: durante l'avvio della macchina non si aspetta la rete
+#The service is needed only if there are routes. --no-block: at boot the network is not waited for
 route_service () {
 if [ -s "$ROUTE_RUN" ] ; then systemctl start --no-block $ROUTE_SERVICE
 elif [ "$1" != "" ] ; then systemctl stop $ROUTE_SERVICE ; fi > /dev/null 2>&1
 return 0
 }
 
-#Rotte del file -> rotte attive. La usa start, dopo aver caricato le regole
+#Routes of the file -> active routes. Used by start, after loading the rules
 route_load () {
 local n a b had=""
 [ ! -s "$ROUTE_RUN" ] || had=yes
@@ -149,7 +149,7 @@ route_sync
 route_service "$had"
 }
 
-#Prima di un apply: le rotte di adesso. Se il servizio non è mai partito sono quelle salvate
+#Before an apply: the present routes. If the service never started they are the saved ones
 route_keep () {
 cp "$ROUTE_RUN" "$ROUTE_PREV" 2>/dev/null || cp "$ROUTE_SAVED" "$ROUTE_PREV" 2>/dev/null || : > "$ROUTE_PREV"
 }
@@ -173,7 +173,7 @@ elif [ -e "$ROUTE_SAVED" ] ; then
 fi
 }
 
-#Avvisi per il menù e per status
+#Warnings for the menu and for status
 route_status () {
 local -A have
 local f dest via dev metric key val bad=""

@@ -1,24 +1,24 @@
-#sites.lib: regole su siti e app. Si carica da firewallo.lib
-#Ogni riga di $SITES_FILE è una regola (origine, destinazione, porta, siti): il formato è in firewallo-sites. Con start e apply diventa
-#righe nft, che mandano a Suricata quel traffico (catena dpi), e firme in $SITES_ACTIVE, legate agli stessi indirizzi.
-#Le firme non fanno parte delle regole di nft: apply le mette da parte, rollback le rimette, save le copia per l'avvio.
+#sites.lib: rules on sites and apps. Loaded by firewallo.lib
+#Each line of $SITES_FILE is a rule (source, destination, port, sites): the format is in firewallo-sites. With start and apply it becomes
+#nft lines, which send that traffic to Suricata (chain dpi), and signatures in $SITES_ACTIVE, tied to the same addresses.
+#The signatures are not part of the nft rules: apply puts them aside, rollback brings them back, save copies them for the boot.
 SITES_FILE="$DIRCONF/suricata/sites"
 SITES_TOOL=${SITES_TOOL:-/usr/libexec/firewallo/firewallo-sites}
 SITES_DIR="/var/lib/firewallo/sites"
 SITES_ACTIVE="$SITES_DIR/active.rules"
 SITES_SAVED="$SITES_DIR/saved.rules"
 SITES_PREV="$APPLY_DIR/previous.sites"
-SITES_NEW="$APPLY_DIR/sites" #.nft e .rules, solo durante start
+SITES_NEW="$APPLY_DIR/sites" #.nft and .rules, only during start
 
 sites_used () { grep -qE '^[[:space:]]*[^#[:space:]]' "$SITES_FILE" 2>/dev/null ; }
 sites_active () { grep -qE '^(drop|alert) ' "$SITES_ACTIVE" 2>/dev/null ; }
-#A Suricata si dà sempre il file, anche vuoto: chi parte senza non lo leggerebbe nemmeno dopo
+#Suricata is always given the file, even empty: if it starts without it, it would not read it later either
 sites_file () { [ -e "$SITES_ACTIVE" ] || { mkdir -p -m 700 "$SITES_DIR" && echo "#" > "$SITES_ACTIVE" ; } ; }
 
-#Suricata serve ancora a qualcosa?
+#Is Suricata still needed for something?
 suricata_needed () { ips_on || sites_active || grep -v '^[[:space:]]*#' "$DPI_FILE" 2>/dev/null | grep -q 'jump dpi' ; }
 
-#Con le firme dell'IPS l'avvio dura anche un minuto: non si aspetta (--no-block)
+#With the signatures of the IPS the start can take a minute: it is not waited for (--no-block)
 suricata_restart () { # configurazione
 case "$(suricata_state)" in
 	active) if [ "$(cat "$SURICATA_RUN" 2>/dev/null)" = "$1 $SITES_ACTIVE" ] ; then systemctl reload $DPI_SERVICE ; else systemctl restart --no-block $DPI_SERVICE ; fi ;;
@@ -27,7 +27,7 @@ case "$(suricata_state)" in
 esac
 }
 
-#Durante start, insieme alle altre regole: le righe nft
+#During start, together with the other rules: the nft lines
 sites_nft () {
 local line
 rm -f "$SITES_NEW".*
@@ -42,7 +42,7 @@ fi
 line=$(sites_test "$SITES_NEW.rules") || { rm -f "$SITES_NEW".* ; echo "WRONG RULE SKIPPED: sites: Suricata refuses the rules: $line" >&2 ; return 0 ; }
 while IFS= read -r line ; do $NFT "$line" ; done < "$SITES_NEW.nft"
 }
-sites_test () { # file di firme. Solo quello: le firme dell'IPS sono già state provate
+sites_test () { # file of signatures. Only that one: the signatures of the IPS were already tested
 local tmp out
 tmp=$(mktemp -d) || return 1
 out=$(suricata -T -S "$1" -c "$SURICATA_YAML" -l "$tmp" 2>&1) ; set -- $?
@@ -50,7 +50,7 @@ rm -rf "$tmp"
 [ "$1" = 0 ] || { grep -iE 'error|err:' <<< "$out" | head -1 ; return 1 ; }
 }
 
-#Dopo che le regole di nft sono state caricate: le firme nuove
+#After the nft rules have been loaded: the new signatures
 sites_load () {
 [ -e "$SITES_NEW.rules" ] || { sites_active || return 0 ; mkdir -p -m 700 "$APPLY_DIR" ; echo "#" > "$SITES_NEW.rules" ; }
 sites_put "$SITES_NEW.rules"
@@ -73,7 +73,7 @@ sites_rollback () { [ -e "$SITES_PREV" ] || return 0 ; sites_put "$SITES_PREV" ;
 sites_saved () { ! sites_active && [ ! -e "$SITES_SAVED" ] || cmp -s "$SITES_ACTIVE" "$SITES_SAVED" ; }
 sites_save () { [ ! -e "$SITES_ACTIVE" ] || { install -m 600 "$SITES_ACTIVE" "$SITES_SAVED.new" && mv "$SITES_SAVED.new" "$SITES_SAVED" ; } ; }
 
-#Suricata legge le firme dopo il comando, con l'IPS anche un minuto dopo: sono in uso solo se il suo log lo dice dopo che il file è cambiato
+#Suricata reads the signatures after the command, with the IPS even a minute later: they are in use only if its log says so after the file changed
 sites_ready () {
 local last
 [ "$(suricata_state)" = active ] || return 1
@@ -82,14 +82,14 @@ last=$(grep -E 'rule reload complete|[Ee]ngine started' "${SURICATA_LOG:-/var/lo
 [ "$last" != "" ] && [ "$(date -d "$last" +%s 2>/dev/null || echo 0)" -ge "$(stat -c %Y "$SITES_ACTIVE" 2>/dev/null || echo 0)" ]
 }
 
-#Blocchi della versione precedente (reti in filter/dpi, servizi in block.rules) -> regole con lo stesso effetto.
-#Le firme in uso passano in $SITES_ACTIVE: fino ad apply non cambia niente
+#Blocks of the previous version (networks in filter/dpi, services in block.rules) -> rules with the same effect.
+#The signatures in use go to $SITES_ACTIVE: until apply nothing changes
 sites_convert () (
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 "$SITES_TOOL" convert --services "$DPI_SERVICES" --dpi "$DPI_FILE" --block "$DPI_RULES" --out "$tmp" || exit 1
 live="$IPS_DIR/active/block.rules"
-#Con l'IPS le firme in uso sono quelle legate alle reti
+#With the IPS the signatures in use are those tied to the networks
 if ips_configured && [ -s "$live" ] ; then grep 'msg:"firewallo: ' "$live" > "$tmp/live" ; fi
 if [ -s "$tmp/live" ] && ! sites_active ; then
 	sites_file && cat "$tmp/live" > "$SITES_ACTIVE" && cp -p "$SITES_ACTIVE" "$SITES_SAVED" || exit 1
@@ -99,13 +99,13 @@ mkdir -p "${SITES_FILE%/*}" && cat "$tmp/sites" >> "$SITES_FILE" || exit 1
 [ ! -e "$DPI_RULES" ] || cat "$tmp/block" > "$DPI_RULES"
 [ ! -e "$tmp/dpi" ] || [ ! -e "$DPI_FILE" ] || cat "$tmp/dpi" > "$DPI_FILE"
 )
-#Ce ne sono?
+#Are there any?
 sites_old () { grep -q 'msg:"firewallo: ' "$DPI_RULES" 2>/dev/null || grep -v '^[[:space:]]*#' "$DPI_FILE" 2>/dev/null | grep -q 'jump dpi' ; }
 
-#Tornando a file senza regole sui siti (di prima che ci fossero) si tolgono: quei blocchi varrebbero anche per il loro traffico
-sites_missing () { [ -e "$1/suricata/sites" ] || ! sites_used || : > "$SITES_FILE" ; } # directory dei file rimessi
+#Going back to files without rules on sites (from before they existed) they are removed: those blocks would apply to their traffic too
+sites_missing () { [ -e "$1/suricata/sites" ] || ! sites_used || : > "$SITES_FILE" ; } # directory of the restored files
 
-#Avvisi per il menù e per status
+#Warnings for the menu and for status
 sites_status () {
 sites_active || return 0
 grep -q '^# rule: ' "$SITES_ACTIVE" || return 0

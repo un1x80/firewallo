@@ -16,7 +16,7 @@ import re
 import sys
 
 CAMPI = ('on', 'action', 'from', 'to', 'proto', 'port', 'quic', 'sites', 'name')
-SID = 1100001                       # i blocchi vecchi partono da 1000001
+SID = 1100001                       # the old blocks start from 1000001
 DOMINIO = re.compile(r'(?=.{4,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
 
 
@@ -171,14 +171,14 @@ def firme(r, noti, sid):
         msg = 'msg:"firewallo: %s [%s]"; ' % (r['name'], s)
         cosa = noti.get(s, [s])
         if isinstance(cosa, str):
-            # Con il solo protocollo può parlare per primo il server: la regola guarda le due direzioni
+            # With the protocol alone the server may talk first: the rule looks at both directions
             testa, dentro = (cosa[1:], '') if r['proto'] == 'any' else (r['proto'], 'app-layer-protocol:%s; ' % cosa[1:])
             yield '%s %s %s any <> %s %s (%s%ssid:%d; rev:1;)' % (azione, testa, da, a, porta, msg, dentro, sid)
             sid += 1
             continue
         for d in cosa:
-            # dotprefix aggiunge un punto davanti al nome letto, endswith lo àncora alla fine: example.com e i suoi sottodomini
-            # Il nome dentro QUIC Suricata non lo legge sempre: basta per segnalare, per bloccare QUIC si rifiuta (usa_quic)
+            # dotprefix adds a dot before the name that was read, endswith anchors it to the end: example.com and its subdomains
+            # Suricata cannot always read the name inside QUIC: enough to report, but to block QUIC is refused (usa_quic)
             for testa, campo, nocase in (('tls', 'tls.sni', 'nocase; '), ('http', 'http.host', ''), ('quic', 'quic.sni', 'nocase; ')):
                 if testa == 'quic' and (r['action'] == 'block' or r['proto'] == 'tcp'):
                     continue
@@ -256,7 +256,7 @@ def controlla(a):
     print(riga(r))
 
 
-# ---------- blocchi della versione precedente ----------
+# ---------- blocks of the previous version ----------
 VECCHIA = re.compile(r'insert rule (?:ip|inet) filter FORWARD ip saddr (\S+) ip daddr (\S+) '
                      r'(?:meta l4proto (tcp|udp|\{ tcp, udp \})(?: th sport (\S+))?(?: th dport (\S+))?|(tcp|udp) sport (\S+) (?:tcp|udp) dport (\S+))'
                      r'(?: ct state new)? counter jump dpi comment \\?"([^"\\]+)')
@@ -314,7 +314,7 @@ def converti(a):
         raise Errore('this line of filter/dpi cannot become a rule, change it by hand: %s' % no[0])
     nuove = []
     for r in trovate if bloccati else ():
-        # Il nome del sito si legge in TCP: una rete vecchia "solo udp" teneva solo i protocolli
+        # The name of the site is read in TCP: an old "udp only" network kept only the protocols
         if r['proto'] == 'udp':
             r['sites'] = ','.join(s for s in bloccati if str(noti.get(s, '')).startswith('@'))
             if not r['sites']:
@@ -326,7 +326,7 @@ def converti(a):
     scrivi(a.out + '/sites', nuove)
     scrivi(a.out + '/block', altre)
     scrivi(a.out + '/live', nostre)
-    # Regole di Suricata scritte a mano: hanno bisogno del loro traffico, le reti restano
+    # Handwritten Suricata rules: they need their traffic, the networks stay
     if not attive:
         scrivi(a.out + '/dpi', resto)
 
