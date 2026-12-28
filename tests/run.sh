@@ -1039,11 +1039,22 @@ echo 'fantasma in lan' >> $R; ctl --json apply > storta.json; ctl --json sdwan r
 no write rules $(md5sum < $R | cut -d' ' -f1) $(echo 'boh in lan' | base64 -w0); no write lines $(md5sum < $F | cut -d' ' -f1) $(echo 'fibra w0' | base64 -w0); ctl --json write rules $(md5sum < $R | cut -d' ' -f1) $(echo 'voce udp 5060' | base64 -w0) > write.json
 printf '#!/bin/bash\nexec %s/usr/sbin/firewallo-ctl "$@"\n' "$PWD" > bin/firewallo-ctl; chmod +x bin/firewallo-ctl; G="bash usr/share/firewallo/bin/wiz/magic_sdwan.sh"
 $G profile <<< $'video\n3\n\n150\n30\n\nriunioni\n' > wiz.out 2>&1; $G rule <<< $'4\n2\n10.3.0.0/24\n2\nUS\n3\n2\n\n' >> wiz.out 2>&1; cat $P $R | grep -v '^#' > wiz
+# il menù sdwan: linee, regola tolta e ordine, spegne; senza conferma non si attiva niente
+sdmenu() { ( . usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/firewallo.lib; . usr/share/firewallo/lib/menu.lib; DIRBIN=usr/share/firewallo/bin; sdwan ) 2>&1; }
+cp etc/firewallo/firewallo.conf conf_m; sed -i 's/^WANIF=.*/WANIF="w0 w1 ens77 ppp7"/' etc/firewallo/firewallo.conf
+cp $F lines_m; cp $R rules_m; cp $P prof_m
+echo 'riserva in lan from 10.3.0.7 to geo:!IT tcp 80,443 only # cassa' >> $R; grep -c '^[^#]' $R > righe_m
+sdmenu <<< $'1\n1\nterza\n1\n10.7.0.1\nn\n3\n3\n1\nn\n5\n2\n4\n\n\n' > menu_sd; grep -v '^#' $F > menu_linee
+sdmenu <<< $'2\n2\n1\nn\n4\n3\n1\nprova\n1\n\n\n\n\n\nn\n\n\n' > menu_sd2; grep -c '^[^#]' $R >> righe_m; grep -c '^prova first' $P >> righe_m
+cp lines_m $F; cp rules_m $R; cp prof_m $P; cp conf_m etc/firewallo/firewallo.conf
 ctl sdwan off > /dev/null; start; sleep .8; { ip -4 rule show; ip -4 route show table all | grep '^default\|^unreach'; nft list ruleset | grep -i sdwan; } > fine
 kill $(jobs -p) $(cat pid) 2> /dev/null
 A
 ( cd "$D" && OLDF=$REPO/etc/firewallo/route/lines timeout -k 3 100 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$D/out" 2>&1
 C=$D
+check "menù sdwan: aggiunge una linea e la mette prima" bash -c "[ \"\$(head -1 '$C/menu_linee' | cut -d' ' -f1-4)\" = 'terza ens77 via 10.7.0.1' ] || { cat '$C/menu_linee' '$C/menu_sd'; false; }"
+check "menù sdwan: stato e regole a parole" bash -c "grep -qE 'fibra +w0 +(funziona|works)' '$C/menu_sd' && grep -qE 'riserva: (da|from) LAN, .* 10.3.0.7, .* (tutti tranne Italia|everybody but Italy), tcp 80,443, .*\(cassa\)' '$C/menu_sd' || { cat '$C/menu_sd'; false; }"
+check "menù sdwan: toglie una regola, aggiunge un profilo" bash -c "[ \"\$(paste -sd' ' '$C/righe_m')\" = '3 2 1' ] || { cat '$C/righe_m' '$C/menu_sd2'; false; }"
 check "profili: ogni attesa è arrivata allo stato giusto" test ! -e "$C/attese"
 [ ! -e "$C/attese" ] || cat "$C/attese"
 check "profili e regole sbagliati: rifiutati, file intatti" bash -c "[ \"\$(head -21 '$C/no.rc' | tr -d '\n')\" = 222222222122222222112 ] && [ -s '$C/intatti' ]"
@@ -1222,9 +1233,14 @@ ctl nat edit 1 dnat w0 tcp 443 10.9.1.200 toport 80 from 'geo:!IT' > /dev/null; 
 $D <<< $'l0\n10.9.3.0/24\n2\n53\n10.9.1.9\n\ndalla_lan\n' > dnat2 2>&1
 ctl geo off > /dev/null; start; chi nat_off; cp start.out nat_off.out; ctl nat dnat w0 tcp 1 10.0.0.1 from geo:IT > /dev/null 2>&1; echo $? >> nat.rc; $D <<< $'w0\n\n1\n81\n10.9.1.9\n8081\ntutti\n' > dnat3 2>&1
 cp $Q nat_scritto; cp nat0 $Q; ctl geo on > /dev/null
-# il menù geo dice se è acceso, e la prima voce lo cambia
-sed '/^#Regole per paese: gli stessi/,/^#Funzione di start/!d' usr/sbin/firewallo > menu_geo.sh
-( . usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/firewallo.lib; . ./menu_geo.sh; geo <<< $'1\n3\n1\n7\n'; geo < /dev/null ) > menu_geo 2>&1
+# il menù geoip: domande, frase finale, attivazione con conferma o ritorno
+menu() { ( . usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/firewallo.lib; . usr/share/firewallo/lib/menu.lib; DIRBIN=usr/share/firewallo/bin; "$@" ) 2>&1; }
+cp $Z zona_menu; cp zona0 $Z; start; ctl geo off > /dev/null
+{ menu geo <<< $'1\n\n'; menu geo < /dev/null; } > menu_acceso
+menu geo <<< $'1\n1\n1\nrus\nRU\n\n\ns\ns\n\n' > menu_blocca; grep ' geo ' $Z > menu_zona1; touch acceso; ctl --json status > menu_stato.json; rm acceso
+menu geo <<< $'2\n1\nIT\n99999\n80\n1\ns\ns\ns\nn\n\n' > menu_apre; grep -E ' geo |^TCPPORT' $Z > menu_zona2; nft list ruleset | grep -c geo4_IT > menu_tornata
+menu geo <<< $'1\n4\n2\nIT\n443\n2\nn\n3\n4\n2\nn\n\n' > menu_toglie; grep ' geo ' $Z etc/firewallo/filter/lan2wan > menu_zona3
+cp zona_menu $Z; start; ctl geo on > /dev/null
 # elenco sparito: "tutti tranne" non deve diventare tutti
 cp zona0 $Z; ctl geo block wan2fw from '!IT' dport 80 > /dev/null; ctl add wan2fw tcp 443 from geo:IT > /dev/null; ctl edit wan2fw 2 tcp 443 from 'geo:!IT' to 10.9.1.200 > edit.out; start; chi tranne; cat $Z > scritto2
 rm var/lib/firewallo/geo/[46]/IT; ctl --json status > manca.json; start; cp start.out senza_elenco; chi senza
@@ -1273,7 +1289,10 @@ e "nat edit: tutti tranne l'Italia" nat_tranne '22:00000 80:11111 443:01100'
 check "nat: comandi sbagliati, o da spento, rifiutati" bash -c "[ \"\$(tr -d '\n' < '$C/nat.rc')\" = 12221 ]"
 e "geo off: la porta girata per paese si chiude" nat_off '22:00000 80:11111 443:00000'
 check "nat, wizard: niente domanda sul paese dalla LAN o da spento" bash -c "! grep -qi '[0-9]) .*\(paes\|countr\)' '$C/dnat2' '$C/dnat3' && grep -q 'iifname .*l0.* ip saddr 10.9.3.0/24 udp dport 53 .*dnat to 10.9.1.9 ' '$C/nat_scritto' && grep -q 'w0.* tcp dport 81 .*dnat to 10.9.1.9:8081' '$C/nat_scritto'"
-check "menù geo: stato in vista, on/off lo cambia, block da spento dice come accendere" bash -c "[ \"\$(grep -oE 'GeoIP: (ACCESO|SPENTO|ON|OFF)' '$C/menu_geo' | sed 's/.*: //; s/ACCESO/ON/; s/SPENTO/OFF/' | paste -sd' ')\" = 'ON OFF OFF ON ON' ] && grep -q 'are off: firewallo-ctl geo on' '$C/menu_geo'"
+check "menù geoip: dice se è acceso, la prima voce lo accende" bash -c "[ \"\$(grep -oE 'GeoIP\)[^:]*: (ACCESO|SPENTO|ON|OFF)' '$C/menu_acceso' | sed 's/.*: //; s/ACCESO/ON/; s/SPENTO/OFF/' | paste -sd' ')\" = 'OFF ON ON' ] || { cat '$C/menu_acceso'; false; }"
+check "menù geoip: blocca un paese cercato per nome, attivo e salvato" bash -c "grep -q 'geo saddr RU counter drop' '$C/menu_zona1' && grep -qE 'Internet -> firewall: (blocca|block) (Russia|Russian Federation)' '$C/menu_blocca' && grep -q '\"saved\":true,.*\"pending\":null' '$C/menu_stato.json' || { cat '$C/menu_blocca' '$C/menu_stato.json'; false; }"
+check "menù geoip: apre a un paese, chiude agli altri, senza conferma torna indietro" bash -c "grep -q 'geo saddr IT tcp dport 80 counter accept' '$C/menu_zona2' && ! grep -q '^TCPPORT=.*80' '$C/menu_zona2' && grep -qx 0 '$C/menu_tornata' || { cat '$C/menu_apre' '$C/menu_zona2'; false; }"
+check "menù geoip: con n non scrive, toglie la regola scelta" bash -c "[ \$(wc -l < '$C/menu_zona3') = 1 ] && grep -q 'geo saddr RU' '$C/menu_zona3' || { cat '$C/menu_toglie' '$C/menu_zona3'; false; }"
 check "elenco sparito: regola saltata e detta, non diventa per tutti" bash -c "[ \$(grep -c 'no addresses for country IT' '$C/senza_elenco') = 2 ] && grep -qx '22:00000 80:11111 443:00000' '$C/senza' && grep -q 'geo update' '$C/manca.json'"
 check "tolte le regole: niente resta" bash -c "! grep -q geo '$C/rispento'"
 
@@ -1573,6 +1592,23 @@ check "menù: regola scritta con le domande" grep -qx 'on|alert|10.9.3.0/24|any|
 check "Suricata fermo: detto in status" grep -q 'Suricata' "$C/fermo.json"
 fi
 
+echo "== Menù IPS"
+prepare menu_ips; C=$W/menu_ips; mkdir -p "$C/bin"
+cat > "$C/bin/firewallo-ctl" <<'A'
+#!/bin/bash
+echo "$*" >> chiamate; F=etc/firewallo/firewallo.conf
+case "$1 $2" in
+	"ips alert"|"ips block") sed -i '/^IPS_MODE=/d' $F; echo "IPS_MODE=\"$2\"" >> $F; echo "firewallo-ctl apply" ;;
+	"ips off") sed -i '/^IPS_MODE=/d' $F; echo "firewallo-ctl apply" ;;
+	"ips update") echo x > firme ;;
+	"ips zone") . $F; [ "$4" = on ] && Z="$IPS_ZONES $3" || Z=${IPS_ZONES//$3/}; sed -i '/^IPS_ZONES=/d' $F; echo "IPS_ZONES=\"$(echo $Z)\"" >> $F; echo "firewallo-ctl apply" ;;
+esac
+A
+chmod +x "$C/bin/firewallo-ctl"
+( cd "$C" && PATH="$C/bin:$PATH" bash -c '. usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/firewallo.lib; . usr/share/firewallo/lib/menu.lib; IPS_RULES=firme; fw_running() { true; }
+ips <<< $'"'"'1\n1\n4\n4\n\ns\nboh\n2\nn\n2\ns\nn\n5\nn\n\n'"'"'' ) > "$C/menu" 2>&1
+check "menù IPS: scarica le firme, accende, sceglie il traffico, blocca solo con conferma, spegne" bash -c "[ \"\$(paste -sd, '$C/chiamate')\" = 'ips update,ips alert,ips zone wan2fw on,ips zone lan2wan on,ips zone lan2wan off,apply 60,rollback,ips block,ips off' ] || { cat '$C/chiamate' '$C/menu'; false; }"
+
 # ---------- Controllo di firewallo.conf ----------
 echo "== Controllo di firewallo.conf"
 cc() { # caso: crea la configurazione, lancia check_conf con interfacce finte
@@ -1586,6 +1622,14 @@ cc ok "ens18 ens19 ens20 eth0 eth1 eth2 tun0 wg0" 'LANIF="ens18 eth0"' 'WANIF="e
 mkdir -p "$W/cc_bad/conf"; sed '1a VERS="0.1"' "$REPO/etc/firewallo/firewallo.conf" > "$W/cc_bad/conf/firewallo.conf"; touch "$W/cc_bad/conf/firewallo.conf.dpkg-dist"
 cc bad "ens18 ens19" 'LANIF="ens18 eth9"' 'WANIF="ens19 ens18 ppp0"' 'DMZIF=""' 'VPNIF="g0 wg0"' 'LANRANGE="10.1.1.0/24 10.81.81.0/33"' 'DMZRANGE="300.1.1.1"'
 B=$W/cc_bad/out
+mkdir "$W/cc_bin"; printf '#!/bin/bash\n[ "$*" = "-x firewalld" ]\n' > "$W/cc_bin/pgrep"; chmod +x "$W/cc_bin/pgrep"
+printf 'ENABLED=no\n' > "$W/ufw_no"; printf 'ENABLED=yes\n' > "$W/ufw_si"; RETI=('LANIF="ens18"' 'WANIF="ens19"' 'DMZIF=""' 'VPNIF=""')
+cc spento "ens18 ens19" "${RETI[@]}" "UFW_CONF=$W/ufw_no"; cc ufw "ens18 ens19" "${RETI[@]}" "UFW_CONF=$W/ufw_si"; cc due "ens18 ens19" "${RETI[@]}" "UFW_CONF=$W/ufw_si" "PATH=$W/cc_bin:$PATH"
+check "altro firewall: avviso solo se ufw o firewalld sono accesi" bash -c "[ \"\$(cat '$W/cc_spento/out')\" = rc=0 ] && grep -q 'altro firewall.*: ufw$' '$W/cc_ufw/out' && grep -q ': ufw firewalld$' '$W/cc_due/out'"
+ed() { env -u VISUAL -u EDITOR PATH="$W/ed:/usr/bin:/bin" "$@" bash -c "$(sed -n '/^choose_editor ()/,/^}/p' "$REPO/usr/sbin/firewallo"); choose_editor; echo \"\$EDITOR\""; }
+mkdir "$W/ed"; printf '#!/bin/sh\n' | tee "$W/ed/mio" > "$W/ed/finto"; chmod +x "$W"/ed/*; ln -s finto "$W/ed/editor"
+{ ed; ed EDITOR="mio -n"; ed EDITOR=mio VISUAL=finto; ed EDITOR=non_esiste; } > "$W/ed.txt"
+check "editor: VISUAL, EDITOR con opzioni, poi quello del sistema" bash -c "[ \"\$(sed 's|.*/||' '$W/ed.txt' | tr '\n' ,)\" = 'finto,mio -n,finto,finto,' ] || { cat '$W/ed.txt'; false; }"
 check "configurazione corretta: nessun avviso" bash -c "[ \"\$(cat '$W/cc_ok/out')\" = rc=0 ]"
 check "interfacce che non esistono" grep -qE 'non esistono.* eth9 g0$' "$B"
 check "ppp/wg: solo avviso di interfaccia non presente ora" grep -qE 'non presenti ora.* ppp0 wg0' "$B"

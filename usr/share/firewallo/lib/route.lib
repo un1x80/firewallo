@@ -1,4 +1,4 @@
-#!/bin/bash
+# shellcheck shell=bash
 #Rotte statiche. La carica firewallo.lib
 #$ROUTE_FILE è scritto dall'utente. Con start e apply le righe giuste passano in $ROUTE_RUN, le rotte attive; save le copia in
 #$ROUTE_SAVED per l'avvio. firewallo-route.service le rimette quando un'interfaccia cade e torna: il kernel le toglie.

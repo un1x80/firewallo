@@ -29,6 +29,9 @@ apply to IPv4 only, those with
 or
 .B ip6 daddr
 to IPv6 only.
+.PP
+Use it on a machine dedicated to being the firewall: starting it deletes all the nftables rules of the machine, those of
+Docker, fail2ban or virtual machines too.
 .SH MENU
 .TP
 .B conf
@@ -66,6 +69,10 @@ back up and restore
 versions of the configuration: look at their files, see what changed and go back to one of them.
 .B start
 makes a new one when the files changed
+.TP
+.BR geoip ", " sdwan ", " ips
+rules by country, more than one internet line, attack detection. They ask plain questions and, when the change is activated, bring
+the previous rules back unless you confirm within 50 seconds
 .SH FILES
 .TP
 .I /etc/firewallo/firewallo.conf

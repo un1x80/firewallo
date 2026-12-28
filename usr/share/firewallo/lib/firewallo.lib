@@ -305,6 +305,12 @@ else
 	color_text "red" "${CONF_NO_BACKEND_SET:-firewallo.conf: manca NFT=/usr/sbin/nft (iptables non è più supportato).}" ; found=1
 fi
 
+#Un altro firewall acceso: "start" cancella le sue regole, e lui può rimetterle insieme alle nostre
+local other=""
+grep -qsiE '^[[:space:]]*ENABLED=["'\'']?yes' "${UFW_CONF:-/etc/ufw/ufw.conf}" && other="ufw"
+pgrep -x firewalld > /dev/null 2>&1 && other="$other firewalld"
+[ "$other" != "" ] && { color_text "red" "${CONF_OTHER_FIREWALL:-Un altro firewall è acceso: le regole dei due si cancellano o si sommano. Tienine acceso uno solo:} ${other# }" ; found=1 ; }
+
 #Residui di un aggiornamento
 grep -qE '^[[:space:]]*VERS=' "$conf" 2>/dev/null && { color_text "yellow" "${CONF_OLD_VERS:-firewallo.conf: la riga VERS= non serve più (la versione è in /usr/share/firewallo/lib/version), puoi toglierla.}" ; found=1 ; }
 local dist

@@ -8,6 +8,9 @@ from a menu or by editing plain text files.
 > This branch is version **27.1, in development**. The latest release is on the `main` branch.
 > Version 24.9.2 is the last one that supports iptables. See [CHANGELOG.md](CHANGELOG.md) before upgrading.
 
+**Use it on a machine dedicated to being the firewall.** Each `start` deletes all the nftables rules of the machine and loads its own: on a computer
+that also runs Docker, fail2ban or virtual machines, their rules disappear until those services are restarted.
+
 ---
 
 ## ✅ Supported OS

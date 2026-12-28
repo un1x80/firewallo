@@ -27,16 +27,20 @@ source $DIRLIB/wiz.lib
 source $DIRLIB/filter.lib
 #Per ultima: le altre due rileggono firewallo.conf, e LOGF tornerebbe al percorso di prima della 27.1
 source $DIRLIB/firewallo.lib
+#Menù geoip, sdwan e ips
+source $DIRLIB/menu.lib
 
-EDITOR="nano" #setta qui l'editor vi o nano se è vuoto usa vi
-
-if [ "$EDITOR" = "" ] ; then
-	EDITOR="vi"
-elif [ "$EDITOR" = "nano" ] ; then
-	EDITOR="nano"
-elif [ "$EDITOR" = "vi" ] ; then
-	EDITOR="vi"
-fi
+#Editor: quello scelto dall'utente (VISUAL o EDITOR), se no quello del sistema (update-alternatives --config editor)
+choose_editor () {
+local e
+for e in "$VISUAL" "$EDITOR" editor nano vi ; do
+	#Può avere delle opzioni, per esempio "vim -n"
+	command -v -- "${e%% *}" > /dev/null || continue
+	[ "$e" != editor ] || e=$(readlink -f "$(command -v editor)")
+	EDITOR=$e ; return
+done
+}
+choose_editor
 
 # Carica il file di traduzione
 load_translations() {
@@ -116,72 +120,6 @@ select opt in "list" "add" "del" "edit" "script" "exit" ; do
 		script) $EDITOR $DIRCONF/route/firewallo.route ;; #comandi propri, eseguiti a ogni start
 		exit) break ;;
 	esac
-done
-}
-
-#Regole per paese: gli stessi comandi di firewallo-ctl. Lo stato si rilegge e si mostra a ogni giro, anche nel prompt
-geo () {
-local opt words PS3 stato altro n attive nota
-while : ; do
-	GEOIP="" ; source $DIRCONF/firewallo.conf
-	n=$(geo_rules_count) ; attive=$(geo_loaded | grep -c 'geo[46]_') ; nota=""
-	echo
-	if geo_on ; then
-		stato="${GEO_STATE_ON:-ACCESO}" ; altro=off
-		[ "$n" = 0 ] || [ "$attive" != 0 ] || nota=" ${GEO_TO_APPLY:-(si attivano con firewallo-ctl apply)}"
-		color_text "green" "GeoIP: $stato - ${GEO_COUNT:-regole per paese scritte:} $n$nota"
-	else
-		stato="${GEO_STATE_OFF:-SPENTO}" ; altro=on
-		[ "$n" = 0 ] || nota=" ${GEO_NOT_LOADED:-(non caricate)}"
-		[ "$attive" = 0 ] || nota=" ${GEO_STILL:-(ancora attive: si tolgono con firewallo-ctl apply)}"
-		color_text "red" "GeoIP: $stato - ${GEO_COUNT:-regole per paese scritte:} $n$nota"
-	fi
-	PS3="geo [$stato]: "
-	select opt in "$altro" "list" "block" "accept" "countries" "update" "exit" ; do
-		case "$opt" in
-			list|countries) firewallo-ctl geo ${opt#list} | less -R ;;
-			block|accept)
-				geo_on || { firewallo-ctl geo $opt ; break ; }
-				read -r -p "${GEO_ASK:-Zona e condizioni (es. wan2fw from IT tcp dport 22):} " words
-				set -f ; firewallo-ctl geo $opt $words ; set +f ;;
-			on|off|update) firewallo-ctl geo $opt ;;
-			exit) return ;;
-			*) continue ;;
-		esac
-		break
-	done
-	[ "$opt" != "" ] || return #input finito
-done
-}
-
-#Linee internet: lo stato in cima, poi gli stessi comandi di firewallo-ctl
-sdwan () {
-local opt words PS3="sdwan: " altro
-while : ; do
-	SDWAN="" ; source $DIRCONF/firewallo.conf
-	echo ; firewallo-ctl sdwan
-	echo "${SDWAN_PROFILES_TITLE:-Profili:}" ; firewallo-ctl sdwan profile ; echo "${SDWAN_RULES_TITLE:-Regole di traffico:}" ; firewallo-ctl sdwan rule
-	altro=failover ; ! sdwan_on || altro=off
-	select opt in "$altro" "add" "del" "move" "edit" "profile" "del_profile" "rule" "del_rule" "move_rule" "exit" ; do
-		case "$opt" in
-			profile|rule) $DIRBIN/wiz/magic_sdwan.sh $opt ;;
-			del_profile) read -r -p "${SDWAN_ASK_DELP:-Nome del profilo da togliere:} " words ; firewallo-ctl sdwan profile del "$words" ;;
-			del_rule) read -r -p "${SDWAN_ASK_DELR:-Numero della regola da togliere:} " words ; firewallo-ctl sdwan rule del "$words" ;;
-			move_rule) read -r -p "${SDWAN_ASK_MOVER:-Numero della regola e numero nuovo (es. 3 1):} " words
-				set -f ; firewallo-ctl sdwan rule move $words ; set +f ;;
-			failover|off) firewallo-ctl sdwan $opt ;;
-			add) read -r -p "${SDWAN_ASK_ADD:-Nome, interfaccia e gateway (es. riserva ens22 via 192.168.0.254):} " words
-				set -f ; firewallo-ctl sdwan add $words ; set +f ;;
-			del) read -r -p "${SDWAN_ASK_DEL:-Nome della linea da togliere:} " words ; firewallo-ctl sdwan del "$words" ;;
-			move) read -r -p "${SDWAN_ASK_MOVE:-Nome e nuova posizione (es. riserva 1):} " words
-				set -f ; firewallo-ctl sdwan move $words ; set +f ;;
-			edit) $EDITOR "$SDWAN_FILE" ;;
-			exit) return ;;
-			*) continue ;;
-		esac
-		break
-	done
-	[ "$opt" != "" ] || return #input finito
 done
 }
 
@@ -338,24 +276,6 @@ function sites_menu {
     read -r -p "${PRESS_ENTER:-Premi invio per continuare...}" ENTER
 }
 
-#IPS: gli stessi comandi di firewallo-ctl
-function ips_menu {
-    local opt zones state
-    PS3="IPS: "
-    select opt in "status" "alerts" "update" "alert" "block" "off" "zones" "exit" ; do
-        case "$opt" in
-            status) firewallo-ctl ips ;;
-            alerts) firewallo-ctl ips alerts 1w | less ;;
-            update|alert|block|off) echo "${IPS_WAIT:-Attendi, può volerci un minuto...}" ; firewallo-ctl ips $opt ;;
-            zones)
-                read -r -p "${IPS_ASK_ZONES:-Zone, separate da spazi (es. wan2dmz lan2wan):} " zones
-                read -r -p "on/off: " state
-                set -f ; firewallo-ctl ips zone $zones "$state" ; set +f ;;
-            exit) break ;;
-        esac
-    done
-}
-
 #function wg_manager_wizard {
 #    $DIRBIN/wiz/wg/wg_manager.sh
 #}
@@ -384,7 +304,7 @@ do
             ;;
         4)
             banner_show #Visualizza il banner
-            ips_menu
+            ips
             ;;
         q)
             echo "Exit"
@@ -596,7 +516,7 @@ sites_status
 ips_status
 
 #Opzioni del menu
-MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions geo sdwan exit"
+MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions geoip sdwan ips exit"
 select opt in $MENU ; do 
 	if [ "$opt" = "networking" ] ; then
 		networking ;  main
@@ -620,10 +540,12 @@ select opt in $MENU ; do
         reset ; echo "PRESS ENTER" ;read INVIO >> /dev/null 2>&1 ;main #idem come sopra
 	elif [ "$opt" = "route" ] ; then
         route ; main
-	elif [ "$opt" = "geo" ] ; then
+	elif [ "$opt" = "geoip" ] ; then
         geo ; main
 	elif [ "$opt" = "sdwan" ] ; then
         sdwan ; main
+	elif [ "$opt" = "ips" ] ; then
+        ips ; main
 	elif [ "$opt" = "status" ] ; then
         status ; main
 	elif [ "$opt" = "rulesview" ] ; then

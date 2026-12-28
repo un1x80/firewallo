@@ -1,4 +1,4 @@
-#!/bin/bash
+# shellcheck shell=bash
 #SD-WAN: più linee internet, con il passaggio a quella di riserva. La carica firewallo.lib. Solo IPv4.
 #$SDWAN_FILE è scritto dall'utente, la prima linea è la principale. Con start e apply le righe giuste passano in $SDWAN_RUN, save le
 #copia in $SDWAN_SAVED per l'avvio. firewallo-sdwan.service controlla le linee e scrive in $SDWAN_STATE come stanno.

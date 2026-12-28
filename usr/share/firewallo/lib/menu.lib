@@ -1,0 +1,353 @@
+# shellcheck shell=bash
+#menu.lib: GeoIP, SD-WAN and IPS menus. They only ask questions: firewallo-ctl checks and writes, the same as Firewebbo.
+#The texts (MN_...) are in the language files.
+
+# ---------- Questions ----------
+menu_pick () { # items... -> CHOSEN. Returns 1 with an empty answer or at the end of the input: go back
+local i=0 v
+for v in "$@" ; do i=$((i+1)) ; printf ' %d) %s\n' $i "$v" ; done
+while read -r -p "$MN_CHOICE [1-$i]: " CHOSEN ; do
+	[ "$CHOSEN" != "" ] || return 1
+	[[ "$CHOSEN" =~ ^[0-9]{1,3}$ ]] && CHOSEN=$((10#$CHOSEN)) && [ $CHOSEN -ge 1 ] && [ $CHOSEN -le $i ] && return 0
+	echo "$MN_WRONG"
+done
+return 1
+}
+menu_ask () { echo ; echo "$1" ; shift ; menu_pick "$@" ; } # question items...
+menu_yes () { # question. Enter means yes, the end of the input no
+local a
+read -r -p "$1 $MN_YES_NO " a || return 1
+[[ "$a" =~ ^([sSyY].*)?$ ]]
+}
+menu_text () { read -r -e -p "$1 " REPLY || return 1 ; REPLY=${REPLY# } ; REPLY=${REPLY% } ; } # question -> REPLY
+menu_ctl () { # firewallo-ctl command. NEED=yes if the change must be loaded with apply
+local out rc
+out=$(firewallo-ctl "$@" 2>&1) ; rc=$?
+if [ $rc != 0 ] ; then color_text "red" "${out#firewallo-ctl: }" ; return $rc ; fi
+[[ "$out" != *"firewallo-ctl apply"* ]] || NEED=yes
+}
+
+#Loads what was written, with the way back: whoever gets locked out finds the previous rules after a minute
+menu_apply () {
+local a out
+[ "$NEED" = yes ] || return 0
+NEED=""
+fw_running || { echo ; echo "$MN_APPLY_STOPPED" ; return 0 ; }
+echo ; menu_yes "$MN_APPLY_NOW" || { echo "$MN_APPLY_LATER" ; return 0 ; }
+out=$(firewallo-ctl apply 60 2>&1) || { color_text "red" "${out#firewallo-ctl: }" ; return 1 ; }
+grep -v 'firewallo-ctl' <<< "$out"
+a="" ; read -r -t 50 -p "$MN_APPLY_KEEP " a || echo
+if [[ "$a" =~ ^[sSyY] ]] ; then
+	out=$(firewallo-ctl confirm 2>&1 && firewallo-ctl save 2>&1) && color_text "green" "$MN_APPLY_DONE" || color_text "red" "$out"
+else
+	out=$(firewallo-ctl rollback 2>&1) && color_text "yellow" "$MN_APPLY_BACK" || color_text "red" "$out"
+fi
+}
+
+menu_side () { # lan|wan|dmz|vpns|fw -> its name
+case "$1" in lan) echo LAN ;; wan) echo "Internet" ;; dmz) echo DMZ ;; vpns) echo VPN ;; fw) echo "firewall" ;; *) echo "$1" ;; esac
+}
+menu_dir () { echo "$(menu_side "${1%%2*}") -> $(menu_side "${1#*2}")" ; } # wan2fw -> Internet -> firewall
+
+# ---------- GeoIP ----------
+geo_names () { # RU,CN -> Russia, Cina
+local c out=""
+for c in ${1//,/ } ; do out="$out${out:+, }$(geo_search "$c" | sed -n "s/^$c  //p" | grep . || echo "$c")" ; done
+echo "$out"
+}
+geo_plain () { # zone text of the rule -> what it does, in words
+local z=$1 t=" $2 " what who port="" name=""
+case "$t" in *" drop "*|*" reject "*) what=$MN_BLOCKS ;; *" accept "*) what=$MN_ALLOWS ;; *) what="" ;; esac
+[[ ! "$t" =~ \ comment\ \"([^\"]*)\" ]] || name="  (${BASH_REMATCH[1]})"
+[[ ! "$t" =~ \ (tcp|udp)\ dport\ (\{[^}]*\}|[^ ]+) ]] || port=", $MN_PORT ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
+if [ "$z" = nat ] || [ "$what" = "" ] || [[ "$t" =~ \ (ip6?\ [sd]addr|sport|dnat)\  ]] || [[ "$t" =~ geo.*geo\  ]] || [[ ! "$t" =~ \ geo\ [sd]addr\ (!=\ )?([A-Z,]+)\  ]] ; then
+	echo "$([ "$z" = nat ] && echo NAT || menu_dir "$z"): $2" ; return
+fi
+who=$(geo_names "${BASH_REMATCH[2]}") ; [ "${BASH_REMATCH[1]}" = "" ] || who="$MN_ALL_BUT $who"
+echo "$(menu_dir "$z"): $what $who$port$name"
+}
+geo_rows () { firewallo-ctl geo | grep -E '^(nat|[a-z]+2[a-z]+) +[0-9]+  ' ; } # zone number text
+geo_which () { # question -> GEO_PICK: IT,FR. Returns 1 to go back
+local text c ok
+while : ; do
+	echo ; echo "$1" ; menu_text "$MN_GEO_WHICH" && [ "$REPLY" != "" ] || return 1
+	text=$REPLY
+	if [ "$text" = "?" ] ; then geo_search "" | pr -t -4 -w "${COLUMNS:-120}" -l 70 ; continue ; fi
+	GEO_PICK=$(tr -d ' ' <<< "${text^^}") ; ok=no
+	if [[ "$GEO_PICK" =~ ^[A-Z]{2}(,[A-Z]{2}){0,19}$ ]] ; then
+		ok=yes ; for c in ${GEO_PICK//,/ } ; do geo_known "$c" || ok=no ; done
+	fi
+	[ $ok = no ] || return 0
+	geo_search "$text" | grep . || echo "$GEO_ASK_NONE"
+done
+}
+geo_port_ask () { # empty allowed yes|no -> PORT_WORDS
+local p
+PORT_WORDS=()
+while : ; do
+	echo ; menu_text "$([ "$1" = yes ] && echo "$MN_GEO_PORT_ALL" || echo "$MN_GEO_PORT")" || return 1
+	p=$REPLY
+	[ "$p" != "" ] || { [ "$1" = yes ] ; return ; }
+	port_ok "$p" && break
+	echo "$MN_WRONG_PORT"
+done
+menu_ask "$MN_PROTO" "$MN_PROTO_TCP" UDP || return 1
+[ "$CHOSEN" = 1 ] && PORT_WORDS=(tcp dport "$p") || PORT_WORDS=(udp dport "$p")
+}
+geo_add () { # block|accept
+local zone word=from not="" text items=("$MN_GEO_T_FW" "$MN_GEO_T_LAN" "$MN_GEO_T_DMZ") zones=(wan2fw wan2lan wan2dmz) port
+if [ "$1" = block ] ; then
+	items+=("$MN_GEO_T_OUT") ; zones+=(lan2wan)
+	menu_ask "$MN_GEO_T_BLOCK" "${items[@]}" || return 1
+else menu_ask "$MN_GEO_T_ACCEPT" "${items[@]}" || return 1 ; fi
+zone=${zones[$((CHOSEN-1))]} ; [ $zone != lan2wan ] || word=to
+if [ "$1" = block ] ; then
+	menu_ask "$MN_GEO_HOW" "$MN_GEO_HOW_THESE" "$MN_GEO_HOW_OTHERS" || return 1
+	[ "$CHOSEN" = 1 ] || not="!"
+fi
+geo_which "$([ "$1$not" = block ] && echo "$MN_GEO_Q_BLOCK" || echo "$MN_GEO_Q_ALLOW")" || return 1
+geo_port_ask "$([ "$1" = block ] && echo yes || echo no)" || return 1
+port=${PORT_WORDS[0]:+, $MN_PORT ${PORT_WORDS[0]} ${PORT_WORDS[2]}}
+text="$(menu_dir $zone): $([ "$1" = block ] && echo "$MN_BLOCKS" || echo "$MN_ALLOWS") ${not:+$MN_ALL_BUT }$(geo_names "$GEO_PICK")${port:-, $MN_ALL_PORTS}"
+echo ; color_text "blue" "$text" ; menu_yes "$MN_OK" || return 1
+menu_ctl geo "$1" $zone $word "$not$GEO_PICK" "${PORT_WORDS[@]}" || return 1
+#A port open to everybody makes a rule for some countries useless
+if [ "$1" = accept ] && geo_port_open $zone "${PORT_WORDS[0]}" "${PORT_WORDS[2]}" ; then
+	echo ; color_text "yellow" "$MN_GEO_OPEN" ; ! menu_yes "$MN_GEO_CLOSE" || menu_ctl port del $zone "${PORT_WORDS[0]}" "${PORT_WORDS[2]}"
+fi
+menu_apply
+}
+geo_port_open () { # zone tcp|udp port
+local TCPPORT="" UDPPORT="" list
+eval "$(grep -E '^(TCP|UDP)PORT="?[0-9: ]*"?[[:space:]]*(#.*)?$' "$DIRCONF/filter/$1")"
+[ "$2" = tcp ] && list=$TCPPORT || list=$UDPPORT
+[[ " $list " == *" ${3//-/:} "* ]]
+}
+geo_del () {
+local rows=() items=() z n text
+while read -r z n text ; do rows+=("$z $n") ; items+=("$(geo_plain "$z" "$text")") ; done < <(geo_rows)
+[ ${#rows[@]} -gt 0 ] || { echo "$MN_GEO_NONE" ; return ; }
+menu_ask "$MN_WHICH_DEL" "${items[@]}" || return 0
+read -r z n <<< "${rows[$((CHOSEN-1))]}"
+if [ "$z" = nat ] ; then menu_ctl nat del "$n" ; else menu_ctl del "$z" "$n" ; fi && menu_apply
+}
+geo_list () {
+local z n text any=""
+echo
+while read -r z n text ; do any=yes ; echo "  - $(geo_plain "$z" "$text")" ; done < <(geo_rows)
+#Lines of the SD-WAN can choose by country too
+[ "$any" != "" ] || echo "$MN_GEO_NONE"
+! grep -qsE '^[^#]* (from|to) geo:' "$SDWAN_RULES" || echo "$MN_GEO_SDWAN"
+}
+geo () {
+local n attive NEED CHOSEN REPLY items keys PORT_WORDS GEO_PICK
+while : ; do
+	GEOIP="" ; source $DIRCONF/firewallo.conf ; NEED=""
+	n=$(geo_rules_count) ; attive=$(geo_loaded | grep -c 'geo[46]_')
+	echo ; items=() ; keys=()
+	if geo_on ; then
+		color_text "green" "$MN_GEO_TITLE: $MN_ON - $MN_RULES $n" ; echo "$MN_GEO_WHAT"
+		[ "$n" = 0 ] || [ "$attive" != 0 ] || color_text "yellow" "$MN_NOT_LOADED"
+		items=("$MN_GEO_BLOCK" "$MN_GEO_ACCEPT") ; keys=(block accept)
+	else
+		color_text "red" "$MN_GEO_TITLE: $MN_OFF - $MN_RULES $n" ; echo "$MN_GEO_WHAT"
+		[ "$n" = 0 ] || echo "$MN_GEO_OFF_RULES"
+		[ "$attive" = 0 ] || color_text "yellow" "$MN_STILL_LOADED"
+		items=("$MN_TURN_ON") ; keys=(on)
+	fi
+	[ "$n" = 0 ] || { items+=("$MN_LIST" "$MN_DEL") ; keys+=(list del) ; }
+	! geo_on || { items+=("$MN_GEO_UPDATE ($MN_GEO_DATE $(geo_date))" "$MN_TURN_OFF") ; keys+=(update off) ; }
+	items+=("$MN_BACK") ; keys+=(back)
+	echo ; menu_pick "${items[@]}" || return 0
+	case "${keys[$((CHOSEN-1))]}" in
+		block) geo_add block ;;
+		accept) geo_add accept ;;
+		list) geo_list ;;
+		del) geo_del ;;
+		on) echo "$MN_WAIT" ; menu_ctl geo on && menu_apply ;;
+		off) menu_ctl geo off && menu_apply ;;
+		update) echo "$MN_WAIT" ; menu_ctl geo update && echo "$MN_DONE" ;;
+		back) return 0 ;;
+	esac
+done
+}
+
+# ---------- SD-WAN ----------
+sdwan_show_lines () {
+local n name dev via check comment state active text color
+active=$(sdwan_active)
+while IFS='|' read -r n name dev via check comment ; do
+	[ "$n" != "" ] || continue
+	if [ "$name" = errore ] ; then color_text "red" "  $MN_WRONG_LINE $via ($dev)" ; continue ; fi
+	color=white ; text=""
+	if ! sdwan_on ; then text=""
+	elif ! grep -qF "|$name|$dev|" "$SDWAN_RUN" 2>/dev/null ; then text=$MN_NOT_LOADED ; color=yellow
+	else
+		state=$(awk -F'|' -v n="$name" -v d="$dev" '$2 == n && $3 == d {print $4}' "$SDWAN_STATE" 2>/dev/null)
+		case "$state" in up) text=$MN_LINE_UP ; color=green ;; down) text=$MN_LINE_DOWN ; color=red ;; *) text=$MN_LINE_WAIT ;; esac
+		[ "$dev" != "$active" ] || text="$text   $MN_LINE_USED"
+	fi
+	color_text $color "$(printf '  - %-14s %-8s %s' "$name" "$dev" "$text")${comment:+  ($comment)}"
+done < <(sdwan_parse "$SDWAN_FILE")
+}
+sdwan_rule_plain () { # text of the rule -> in words
+local w out="" comment=""
+[[ "$1" != *"#"* ]] || { comment=${1#*#} ; comment=${comment# } ; }
+set -f ; set -- ${1%%#*} ; set +f
+out="$1:" ; shift
+[ $# -gt 0 ] || out="$out $MN_SD_ALL"
+while [ $# -gt 0 ] ; do
+	case "$1" in
+		in) out="$out $MN_SD_IN $(menu_side "$2")," ; shift ;;
+		from) out="$out $MN_SD_FROM $2," ; shift ;;
+		to) w=$2 ; [[ "$w" != geo:* ]] || { w=${w#geo:} ; [[ "$w" != !* ]] && w=$(geo_names "$w") || w="$MN_ALL_BUT $(geo_names "${w#!}")" ; } ; out="$out $MN_SD_TO $w," ; shift ;;
+		dscp) out="$out DSCP $2," ; shift ;;
+		only) out="$out $MN_SD_ONLY," ;;
+		*) if [[ "$2" =~ ^[0-9] ]] ; then out="$out $1 $2," ; shift ; else out="$out $1," ; fi ;;
+	esac
+	shift
+done
+echo "${out%,}${comment:+  ($comment)}"
+}
+sdwan_profile_plain () { # text of the profile -> in words
+local how out comment="" lim=""
+[[ "$1" != *"#"* ]] || { comment=${1#*#} ; comment=${comment# } ; }
+set -f ; set -- ${1%%#*} ; set +f
+case "$2" in first) how=$WIZ_SD_FIRST ;; latency) how=$WIZ_SD_LAT ;; jitter) how=$WIZ_SD_JIT ;; loss) how=$WIZ_SD_LOSS ;; balance) how=$WIZ_SD_BAL ;; *) how=$2 ;; esac
+out="$1: $how - ${3//,/, }" ; shift 3 2>/dev/null
+while [ $# -gt 1 ] ; do
+	case "$1" in max-latency) lim="$lim, $MN_SD_LAT $2 ms" ;; max-jitter) lim="$lim, $MN_SD_JIT $2 ms" ;; max-loss) lim="$lim, $MN_SD_LOSS $2%" ;; esac ; shift 2
+done
+echo "$out${lim:+ ($MN_SD_LIMITS ${lim#, })}${comment:+  ($comment)}"
+}
+menu_file_rows () { grep -vE '^[[:space:]]*(#|$)' "$1" 2>/dev/null ; }
+sdwan_items () { # rule|profile -> ITEMS
+local row file=$SDWAN_RULES ; ITEMS=()
+[ "$1" = rule ] || file=$SDWAN_PROFILES
+while IFS= read -r row ; do ITEMS+=("$(sdwan_"$1"_plain "$row")") ; done < <(menu_file_rows "$file")
+}
+sdwan_position () { # how many, question -> POSITION
+menu_text "$2 [1-$1]:" && [[ "$REPLY" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$REPLY))" -ge 1 ] && [ "$((10#$REPLY))" -le "$1" ] || { echo "$MN_WRONG" ; return 1 ; }
+POSITION=$((10#$REPLY))
+}
+sdwan_line_add () {
+local name dev args i free=()
+menu_text "$MN_SD_NAME" && [ "$REPLY" != "" ] || return 1 ; name=$REPLY
+for i in ${WANIF[*]} ; do sdwan_parse "$SDWAN_FILE" | cut -d'|' -f3 | grep -qxF -- "$i" || free+=("$i") ; done
+[ ${#free[@]} -gt 0 ] || { color_text "yellow" "$MN_SD_NO_IF" ; return 1 ; }
+menu_ask "$MN_SD_IF" "${free[@]}" || return 1 ; dev=${free[$((CHOSEN-1))]}
+args=("$name" "$dev")
+if [[ "$dev" != ppp* ]] ; then
+	echo ; menu_text "$MN_SD_GW" || return 1
+	[ "$REPLY" = "" ] || args+=(via "$REPLY")
+fi
+menu_ctl sdwan add "${args[@]}" && menu_apply
+}
+sdwan_lines_menu () {
+local names pos
+while : ; do
+	echo ; echo "$MN_SD_LINES_TITLE" ; sdwan_show_lines ; echo
+	read -r -a names <<< "$(sdwan_parse "$SDWAN_FILE" | awk -F'|' '$2 != "errore" {printf "%s ", $2}')"
+	menu_pick "$MN_SD_LINE_ADD" "$MN_SD_LINE_DEL" "$MN_SD_LINE_MOVE" "$MN_EDIT_FILE" "$MN_BACK" || return 0
+	case $CHOSEN in
+		1) sdwan_line_add ;;
+		2) [ ${#names[@]} -gt 0 ] && menu_ask "$MN_WHICH_DEL" "${names[@]}" && menu_ctl sdwan del "${names[$((CHOSEN-1))]}" && menu_apply ;;
+		3) if [ ${#names[@]} -gt 1 ] && menu_ask "$MN_WHICH_MOVE" "${names[@]}" ; then
+				pos=$CHOSEN ; sdwan_position ${#names[@]} "$MN_POSITION" && menu_ctl sdwan move "${names[$((pos-1))]}" "$POSITION" && menu_apply
+			fi ;;
+		4) $EDITOR "$SDWAN_FILE" ; NEED=yes ; menu_apply ;;
+		5) return 0 ;;
+	esac
+done
+}
+sdwan_more_menu () { # rule|profile
+local n title=$MN_SD_RULES_TITLE add=$MN_SD_RULE_ADD del=$MN_DEL ITEMS i pos items keys
+[ "$1" = rule ] || { title=$MN_SD_PROFILES_TITLE ; add=$MN_SD_PROFILE_ADD ; del=$MN_SD_PROFILE_DEL ; }
+while : ; do
+	sdwan_items "$1" ; echo ; echo "$title"
+	i=0 ; for n in "${ITEMS[@]}" ; do i=$((i+1)) ; echo "  - $n" ; done
+	[ $i -gt 0 ] || echo "  $MN_NONE"
+	echo ; items=("$add") ; keys=(add)
+	[ $i = 0 ] || { items+=("$del") ; keys+=(del) ; }
+	[ $i -lt 2 ] || [ "$1" != rule ] || { items+=("$MN_MOVE_ONE") ; keys+=(move) ; }
+	items+=("$MN_BACK") ; keys+=(back)
+	menu_pick "${items[@]}" || return 0
+	case "${keys[$((CHOSEN-1))]}" in
+		add) ! $DIRBIN/wiz/magic_sdwan.sh "$1" || { NEED=yes ; menu_apply ; } ;;
+		del) menu_ask "$MN_WHICH_DEL" "${ITEMS[@]}" || continue
+			n=$CHOSEN ; [ "$1" = rule ] || n=$(menu_file_rows "$SDWAN_PROFILES" | sed -n "${CHOSEN}p" | awk '{print $1}')
+			menu_ctl sdwan "$1" del "$n" && menu_apply ;;
+		move) menu_ask "$MN_WHICH_MOVE" "${ITEMS[@]}" || continue
+			pos=$CHOSEN ; sdwan_position $i "$MN_POSITION" && menu_ctl sdwan rule move "$pos" "$POSITION" && menu_apply ;;
+		back) return 0 ;;
+	esac
+done
+}
+sdwan () {
+local NEED CHOSEN REPLY POSITION turn
+while : ; do
+	SDWAN="" ; source $DIRCONF/firewallo.conf ; NEED="" ; echo
+	if sdwan_on ; then color_text "green" "$MN_SD_TITLE: $MN_ON" ; turn=$MN_TURN_OFF
+	else color_text "red" "$MN_SD_TITLE: $MN_OFF" ; turn=$MN_TURN_ON ; fi
+	echo "$MN_SD_WHAT" ; echo ; sdwan_show_lines | grep . || echo "  $MN_SD_NO_LINES" ; echo
+	menu_pick "$MN_SD_M_LINES" "$MN_SD_M_RULES ($(menu_file_rows "$SDWAN_RULES" | wc -l))" "$MN_SD_M_PROFILES ($(menu_file_rows "$SDWAN_PROFILES" | wc -l))" "$turn" "$MN_BACK" || return 0
+	case $CHOSEN in
+		1) sdwan_lines_menu ;;
+		2) sdwan_more_menu rule ;;
+		3) sdwan_more_menu profile ;;
+		4) menu_ctl sdwan "$(sdwan_on && echo off || echo failover)" && menu_apply ;;
+		5) return 0 ;;
+	esac
+done
+}
+
+# ---------- IPS ----------
+ips_mode_set () { # alert|block|off
+echo "$MN_WAIT"
+[ "$1" = off ] || [ -s "$IPS_RULES" ] || menu_ctl ips update || return 1
+menu_ctl ips "$1" || return 1
+[ "$1" = off ] || [ "$IPS_ZONES" != "" ] || { ips_zones_menu ; return ; }
+menu_apply
+}
+ips_zones_menu () {
+local z zones items on
+while : ; do
+	IPS_ZONES="" ; source $DIRCONF/firewallo.conf
+	zones=(wan2fw wan2dmz wan2lan lan2wan dmz2wan dmz2lan lan2dmz vpns2lan)
+	for z in $IPS_ZONES ; do [[ " ${zones[*]} " == *" $z "* ]] || ! ips_zone_ok "$z" || zones+=("$z") ; done
+	items=() ; for z in "${zones[@]}" ; do on=" " ; [[ " $IPS_ZONES " != *" $z "* ]] || on=x ; items+=("[$on] $(menu_dir "$z")") ; done
+	menu_ask "$MN_IPS_ZONES" "${items[@]}" || break
+	z=${zones[$((CHOSEN-1))]} ; on=on ; [[ " $IPS_ZONES " != *" $z "* ]] || on=off
+	menu_ctl ips zone "$z" $on || break
+done
+! ips_on || menu_apply
+}
+ips () {
+local NEED CHOSEN REPLY z list items keys
+while : ; do
+	IPS_MODE="" ; IPS_ZONES="" ; source $DIRCONF/firewallo.conf ; NEED="" ; list="" ; echo
+	if [ "$IPS_MODE" = block ] ; then color_text "green" "$MN_IPS_TITLE: $MN_IPS_BLOCKING"
+	elif ips_on ; then color_text "yellow" "$MN_IPS_TITLE: $MN_IPS_ALERTING"
+	else color_text "red" "$MN_IPS_TITLE: $MN_OFF" ; fi
+	echo "$MN_IPS_WHAT"
+	for z in $IPS_ZONES ; do list="$list${list:+, }$(menu_dir "$z")" ; done
+	echo "$MN_IPS_WATCHED ${list:-$MN_NONE}" ; ips_status ; echo
+	case "$IPS_MODE" in
+		block) items=("$MN_IPS_ALERTS" "$MN_IPS_ONLY_ALERT") ; keys=(alerts alert) ;;
+		alert) items=("$MN_IPS_ALERTS" "$MN_IPS_BLOCK") ; keys=(alerts block) ;;
+		*) items=("$MN_IPS_ON_ALERT" "$MN_IPS_ON_BLOCK") ; keys=(alert block) ;;
+	esac
+	items+=("$MN_IPS_CHOOSE" "$MN_IPS_UPDATE") ; keys+=(zones update)
+	! ips_on || { items+=("$MN_TURN_OFF") ; keys+=(off) ; }
+	items+=("$MN_BACK") ; keys+=(back)
+	menu_pick "${items[@]}" || return 0
+	case "${keys[$((CHOSEN-1))]}" in
+		alerts) firewallo-ctl ips alerts 1w | less ;;
+		alert|off) ips_mode_set "${keys[$((CHOSEN-1))]}" ;;
+		block) echo ; echo "$MN_IPS_BLOCK_NOTE" ; ! menu_yes "$MN_OK" || ips_mode_set block ;;
+		zones) ips_zones_menu ;;
+		update) echo "$MN_WAIT" ; menu_ctl ips update && echo "$MN_DONE" ;;
+		back) return 0 ;;
+	esac
+done
+}

@@ -1,4 +1,4 @@
-#!/bin/bash
+# shellcheck shell=bash
 #Paesi nelle regole. La caricano firewallo.lib e firewallo-boot
 #Nei file si scrive "geo saddr IT,FR tcp dport 22 counter accept" (anche daddr, e != per tutti tranne quelli): al caricamento
 #diventa una regola per IPv4 e una per IPv6, con gli indirizzi nei set geo4_FR_IT e geo6_FR_IT. Gli elenchi stanno in $GEO_DIR,

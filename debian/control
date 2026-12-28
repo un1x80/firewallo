@@ -13,7 +13,7 @@ Package: firewallo
 Architecture: all
 Depends: iproute2,
          less,
-         nano,
+         nano | editor,
          nftables,
          procps,
          ${misc:Depends}

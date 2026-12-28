@@ -93,6 +93,11 @@ The release notes on GitHub are taken from here.
 - The `sysctl` menu entry edits `/etc/sysctl.d/firewallo.conf`: Debian 13 no longer reads `/etc/sysctl.conf` at boot.
 - The firewall starts even if its log cannot be written.
 - `restart` and `saveconf` no longer open the firewall while they reload the rules, and `restart` shows the errors.
+- The menu opens files with your editor: `VISUAL` or `EDITOR` if set, otherwise the one of the system (`update-alternatives --config editor`).
+- `start` and `status` warn if ufw or firewalld is on too: Firewallo does not turn them off.
+- Menus `geoip` (it was `geo`), `sdwan` and `ips` (new in the main menu) rewritten: the state on top, one choice for each line, plain questions
+  instead of words of `firewallo-ctl`. At the end they offer to activate the change: with no answer in 50 seconds the previous rules come back.
+- Written in the documentation: `start` deletes all the nftables rules of the machine, those of Docker and fail2ban too. Use a dedicated machine.
 
 ## 24.9.2 (in testing)
 

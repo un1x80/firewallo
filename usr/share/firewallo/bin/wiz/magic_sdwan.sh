@@ -31,39 +31,40 @@ choose() { # domanda voci... -> CHOSEN, il numero scelto
     while ask "1-$i:"; do [[ "$REPLY" =~ ^[0-9]+$ ]] && [ "$REPLY" -ge 1 ] && [ "$REPLY" -le $i ] && { CHOSEN=$REPLY ; return ; } ; done
 }
 sdwan_names
-[ "$LINE_NAMES" != " " ] || { echo "${WIZ_SD_NOLINES:-Prima servono le linee: voce add.}" ; exit 1 ; }
+[ "$LINE_NAMES" != " " ] || { echo "${WIZ_SD_NOLINES:-Prima servono le linee: menù sdwan, voce 1.}" ; exit 1 ; }
 ARGS=()
 if [ "$1" = profile ]; then
-    while ask "${WIZ_SD_NAME:-Nome del profilo (es. voce):}"; do [ "$REPLY" = "" ] || break ; done
+    while ask "${WIZ_SD_NAME:-Nome del profilo, a tua scelta (es. telefoni):}"; do [ "$REPLY" = "" ] || break ; done
     NAME=$REPLY
-    choose "${WIZ_SD_HOW:-Come si sceglie la linea?}" "${WIZ_SD_FIRST:-la prima che funziona}" "${WIZ_SD_LAT:-quella con la latenza migliore}" \
-        "${WIZ_SD_JIT:-quella con il jitter migliore (voce, video)}" "${WIZ_SD_LOSS:-quella che perde meno pacchetti}" "${WIZ_SD_BAL:-dividendo le connessioni tra tutte}"
+    choose "${WIZ_SD_HOW:-Come si sceglie la linea?}" "${WIZ_SD_FIRST:-la prima che funziona, in ordine}" "${WIZ_SD_LAT:-la più veloce a rispondere}" \
+        "${WIZ_SD_JIT:-la più regolare (telefoni, video)}" "${WIZ_SD_LOSS:-quella che perde meno pacchetti}" "${WIZ_SD_BAL:-tutte insieme, dividendo le connessioni}"
     HOW=(first latency jitter loss balance) ; HOW=${HOW[$((CHOSEN-1))]}
     echo ; echo "${WIZ_SD_LINES:-Linee:}$LINE_NAMES"
     text="${WIZ_SD_WHICH:-Quali, in ordine (es. fibra,riserva), invio per tutte:}"
     [ $HOW != balance ] || text="${WIZ_SD_WEIGHTS:-Quali, con il peso (es. fibra:3,riserva:1), invio per tutte uguali:}"
     ask "$text" ; LINES_=${REPLY// /} ; [ "$LINES_" != "" ] || LINES_=$(echo $LINE_NAMES | tr ' ' ',')
-    echo ; echo "${WIZ_SD_SLA:-Limiti oltre i quali una linea non va bene, invio per non metterli. Per la voce: 150, 30 e 1.}"
-    ask "${WIZ_SD_MAXLAT:-Latenza massima (ms):}" ; [ "$REPLY" = "" ] || ARGS+=(max-latency "$REPLY")
-    ask "${WIZ_SD_MAXJIT:-Jitter massimo (ms):}" ; [ "$REPLY" = "" ] || ARGS+=(max-jitter "$REPLY")
+    echo ; echo "${WIZ_SD_SLA:-Oltre quali limiti una linea non va più bene? Invio per non metterli. Per i telefoni: 150, 30 e 1.}"
+    ask "${WIZ_SD_MAXLAT:-Ritardo massimo, in millesimi di secondo:}" ; [ "$REPLY" = "" ] || ARGS+=(max-latency "$REPLY")
+    ask "${WIZ_SD_MAXJIT:-Variazione massima del ritardo (jitter), in millesimi di secondo:}" ; [ "$REPLY" = "" ] || ARGS+=(max-jitter "$REPLY")
     ask "${WIZ_SD_MAXLOSS:-Pacchetti persi al massimo (%):}" ; [ "$REPLY" = "" ] || ARGS+=(max-loss "$REPLY")
     set -- profile add "$NAME" $HOW "$LINES_" "${ARGS[@]}"
 else
     T=($PROFILE_NAMES $LINE_NAMES)
-    choose "${WIZ_SD_TARGET:-Quale profilo o linea deve usare?}" "${T[@]}" ; T=${T[$((CHOSEN-1))]}
+    choose "${WIZ_SD_TARGET:-Quale linea o profilo deve usare questo traffico?}" "${T[@]}" ; T=${T[$((CHOSEN-1))]}
     choose "${WIZ_SD_IN:-Da dove parte il traffico?}" "${WIZ_SD_ANY:-ovunque}" LAN DMZ VPN
     case $CHOSEN in 2) ARGS+=(in lan) ;; 3) ARGS+=(in dmz) ;; 4) ARGS+=(in vpns) ;; esac
-    ask "${WIZ_SD_FROM:-Indirizzi di chi si collega, separati da virgole, invio per tutti:}" ; [ "$REPLY" = "" ] || ARGS+=(from "${REPLY// /}")
+    ask "${WIZ_SD_FROM:-Solo da certi indirizzi? (es. 10.0.0.5,10.0.1.0/24, invio per tutti):}" ; [ "$REPLY" = "" ] || ARGS+=(from "${REPLY// /}")
     GEO_PICK=""
     if geo_on; then geo_ask "${GEO_ASK_TO:-Verso dove va il traffico?}" || exit 1 ; fi
     if [ "$GEO_PICK" != "" ]; then ARGS+=(to "geo:$GEO_PICK")
-    else ask "${WIZ_SD_TO:-Indirizzi di destinazione, separati da virgole, invio per tutti:}" ; [ "$REPLY" = "" ] || ARGS+=(to "${REPLY// /}") ; fi
+    else ask "${WIZ_SD_TO:-Solo verso certi indirizzi? (invio per tutti):}" ; [ "$REPLY" = "" ] || ARGS+=(to "${REPLY// /}") ; fi
     choose "${WIZ_SD_SERVICE:-Quale servizio?}" "${WIZ_SD_ALLSERV:-tutti}" "web (tcp 80,443)" "${WIZ_SD_VOICE:-voce SIP e RTP (udp 5060,10000:20000)}" "TCP" "UDP" "ICMP (ping)"
     case $CHOSEN in 2) ARGS+=(tcp 80,443) ;; 3) ARGS+=(udp 5060,10000:20000) ;; 6) ARGS+=(icmp) ;;
         4|5) ARGS+=($([ $CHOSEN = 4 ] && echo tcp || echo udp)) ; ask "${WIZ_SD_PORTS:-Porte (es. 22,8000:8100), invio per tutte:}" ; [ "$REPLY" = "" ] || ARGS+=("${REPLY// /}") ;; esac
-    choose "${WIZ_SD_ONLY:-Se quelle linee non funzionano?}" "${WIZ_SD_OTHER:-si usano le altre}" "${WIZ_SD_REFUSE:-il traffico si rifiuta}" ; [ $CHOSEN = 1 ] || ARGS+=(only)
+    choose "${WIZ_SD_ONLY:-Se quella linea non funziona?}" "${WIZ_SD_OTHER:-passa sulle altre linee}" "${WIZ_SD_REFUSE:-si ferma: non deve passare da altre linee}" ; [ $CHOSEN = 1 ] || ARGS+=(only)
     set -- rule add "$T" "${ARGS[@]}"
 fi
-ask "${WIZ_SD_COMMENT:-Commento, invio per non metterlo:}" ; [ "$REPLY" = "" ] || set -- "$@" comment "$REPLY"
-firewallo-ctl sdwan "$@"
-echo "PRESS ENTER TO CONTINUE..." ; read ENTER
+ask "${WIZ_SD_COMMENT:-Una nota per ricordarti a cosa serve (invio per non metterla):}" ; [ "$REPLY" = "" ] || set -- "$@" comment "$REPLY"
+#L'uscita dice al menù se c'è qualcosa da attivare
+firewallo-ctl sdwan "$@" | sed 's/[^.]*firewallo-ctl apply$//'
+exit "${PIPESTATUS[0]}"

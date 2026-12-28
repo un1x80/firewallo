@@ -3,6 +3,9 @@
 **Firewallo** is a zone-based firewall manager for Debian GNU/Linux, built on nftables, for IPv4 and IPv6.
 This project was born in 2003 for personal use. If you think this is interesting for you, write to me, and you'll make me happy.
 
+**Use it on a machine dedicated to being the firewall.** Each `start` deletes all the nftables rules of the machine and loads its own: on a computer
+that also runs Docker, fail2ban or virtual machines, their rules disappear until those services are restarted.
+
 ## First steps
 
 1. Run `firewallo` as root.

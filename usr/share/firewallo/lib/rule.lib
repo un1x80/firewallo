@@ -1,4 +1,4 @@
-#!/bin/bash
+# shellcheck shell=bash
 #Scelte dentro una regola del firewall: "ips on|off" e "sdwan <profilo|linea> [only]". La carica firewallo.lib
 #Nei file si scrive "tcp dport 443 ips on sdwan riserva only counter accept". Al caricamento "ips" diventa un ct mark (vedi ips_chains), che vale
 #al posto della zona, e "sdwan" sparisce dal filtro: la linea la sceglie una regola in mangle con le stesse condizioni (vedi sdwan_filter).
