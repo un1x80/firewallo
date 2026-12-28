@@ -24,6 +24,10 @@ Recommends: ca-certificates,
             python3,
             suricata,
             suricata-update
+Suggests: bind9-dnsutils,
+          iperf3,
+          mtr-tiny,
+          traceroute
 Description: zone-based firewall manager for nftables with a text menu
  Each network interface is assigned to a zone (LAN, WAN, DMZ, VPN) and the
  rules are written for each direction, such as LAN to WAN, from a text menu,

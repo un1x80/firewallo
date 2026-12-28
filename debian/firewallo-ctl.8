@@ -368,6 +368,26 @@ load the running rules at boot too. Refused while they are waiting for a
 all traffic is accepted.
 .B stop
 keeps the NAT rules
+.SS Network tools
+.TP
+.B tool
+which tools are installed, which are running
+.TP
+.BR "tool start" " \fItool\fR ..."
+starts one in the background and prints its id:
+.BR ping ", " trace ", " mtr ", " iperf ", " dns ", " port ", " route ", " neigh " or " connections ;
+their words are in
+.BR "firewallo-ctl \-\-help" .
+At most 4 run together, each one for a limited time and without the privileges of root.
+.B from
+an interface that is an internet line sends the packets out of that line, even if it is not in use.
+.B route
+does not know the traffic rules of the SD-WAN, which are decided by nftables
+.TP
+.BR "tool read" " \fIid\fR [\fIbytes\fR]"
+the output so far, at most 256 KB, after the given number of bytes. The last 20 tools are kept, for an hour
+.TP
+.BR "tool stop" " \fIid\fR"
 .SH ENVIRONMENT
 .TP
 .B FIREWALLO_CTL_EDIT

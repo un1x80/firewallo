@@ -144,6 +144,7 @@ firewallo-ctl conf set LANRANGE "10.0.0.0/24 10.1.0.0/24"
 firewallo-ctl apply      # load the rules: without a confirm within 60 seconds the previous ones come back
 firewallo-ctl confirm
 firewallo-ctl save       # load them at boot too
+firewallo-ctl tool start ping 1.1.1.1 from ens22   # network tools from the firewall: prints an id, then "tool read <id>"
 firewallo-ctl version             # every confirm or start with changed files makes a version
 firewallo-ctl version show 7 filter/lan2wan   # a file as it was in version 7
 firewallo-ctl version diff 7      # what changed since version 7

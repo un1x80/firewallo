@@ -132,6 +132,20 @@ usage: firewallo-ctl [--json] <command>
   last-start      output of the last start
   logs [1m|1h|1d|1w] [text]
                   firewall log lines, the last 500
+  tool            network tools started from the firewall: which ones are installed, which are running
+  tool start ping <host> [count <1-100>] [size <bytes>] [from <interface>]
+  tool start trace <host> [from <interface>]
+  tool start mtr <host> [count <1-100>] [from <interface>]
+  tool start iperf <host> [port <port>] [time <1-60>] [streams <1-16>] [reverse] [udp <Mbit/s>]
+  tool start dns <name> [A|AAAA|MX|TXT|NS|PTR] [server]
+  tool start port <host> <port>
+  tool start route <address> [from <address>]
+  tool start neigh
+  tool start connections [host <address>] [port <port>]
+                  runs in the background and prints an id. from: the packets leave from that
+                  interface, also when it is an internet line that is not in use
+  tool read <id> [bytes to skip], tool stop <id>
+                  the output so far; the last 20 are kept, for an hour
   read <file>, write <file> <md5 of the current content, or new> <new content in base64>
                   file: a zone, dpi, conf, nat, mangle, routes (static routes), lines, profiles, rules (SD-WAN),
                   route (your own script), interfaces, sysctl
@@ -1664,7 +1678,20 @@ out=$(save_rules 2>&1 9>&-) || fail 1 "$(plain <<< "$out")"
 done_ok "$(plain <<< "$out")"
 }
 
-# ---------- comando ----------
+# ---------- tool ----------
+do_tool () {
+local what=${1:-list}
+source "$DIRLIB/tools.lib"
+case "$what:$#" in
+	list:[01]) tool_list ;;
+	start:1) fail 2 "tool start <tool> ..." ;;
+	start:*) tool_start "${@:2}" ;;
+	read:2|read:3|stop:2) "tool_$what" "${@:2}" ;;
+	*) fail 2 "tool list, tool start <tool> ..., tool read <id> [bytes to skip], tool stop <id>" ;;
+esac
+}
+
+# ---------- command ----------
 JSON=no ; EDIT_N="" ; ARGS=()
 for a in "$@" ; do
 	case "$a" in
@@ -1676,7 +1703,7 @@ for a in "$@" ; do
 done
 CMD=${ARGS[0]}
 case "$CMD:${#ARGS[@]}" in
-	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|sites:*|dos:*|ips:*|route:*|sdwan:*|geo:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
+	status:1|list:1|list:2|apply:1|apply:2|confirm:1|rollback:1|save:1|stop:1|reset:1|ruleset:1|last-start:1|add:*|edit:*|move:*|del:*|conf:*|port:*|nat:*|dpi:*|sites:*|dos:*|ips:*|route:*|sdwan:*|geo:*|tool:*|logs:[123]|read:*|write:*|export:[12]|import:*|version:*) ;;
 	:*) usage >&2 ; exit 2 ;;
 	status:*|list:*|apply:*|confirm:*|rollback:*|save:*|stop:*|reset:*|ruleset:*|last-start:*|logs:*|export:*) fail 2 "too many arguments for $CMD" ;;
 	*) fail 2 "unknown command '$CMD'" ;;

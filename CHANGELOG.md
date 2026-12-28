@@ -99,6 +99,8 @@ The release notes on GitHub are taken from here.
   instead of words of `firewallo-ctl`. At the end they offer to activate the change: with no answer in 50 seconds the previous rules come back.
 - Written in the documentation: `start` deletes all the nftables rules of the machine, those of Docker and fail2ban too. Use a dedicated machine.
 - The comments in the program and in its configuration files are in English. Nothing else changes in those files.
+- `firewallo-ctl tool`: ping, traceroute, mtr, iperf3, DNS, a TCP port, route, neighbours and open connections, started from the firewall and read while they
+  run. They have a longest time, at most 4 run together, and they do not run as full root. `mtr-tiny`, `traceroute`, `iperf3` and `bind9-dnsutils` are only suggested.
 
 ## 24.9.2 (in testing)
 

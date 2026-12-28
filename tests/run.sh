@@ -1609,6 +1609,67 @@ chmod +x "$C/bin/firewallo-ctl"
 ips <<< $'"'"'1\n1\n4\n4\n\ns\nboh\n2\nn\n2\ns\nn\n5\nn\n\n'"'"'' ) > "$C/menu" 2>&1
 check "menù IPS: scarica le firme, accende, sceglie il traffico, blocca solo con conferma, spegne" bash -c "[ \"\$(paste -sd, '$C/chiamate')\" = 'ips update,ips alert,ips zone wan2fw on,ips zone lan2wan on,ips zone lan2wan off,apply 60,rollback,ips block,ips off' ] || { cat '$C/chiamate' '$C/menu'; false; }"
 
+echo "== Strumenti di rete"
+# setpriv finto: in una rete isolata senza root l'utente nobody non c'è. ping finto: si comanda con il nome del server
+prepare tools; C=$W/tools; mkdir "$C/bin"
+cat > "$C/bin/setpriv" <<'A'
+#!/bin/bash
+echo "$*" >> setpriv.log
+while [[ "$1" == --* ]]; do shift; done
+exec "$@"
+A
+cat > "$C/bin/ping" <<'A'
+#!/bin/bash
+echo "$*" >> ping.log
+case "${@: -1}" in
+    lento) trap 'echo riassunto; exit 0' INT; for i in {1..200}; do echo "giro $i"; sleep 0.1; done ;;
+    sordo) trap '' INT TERM; for i in {1..200}; do sleep 0.1; done ;;
+    tanto) yes 'riga "con" \\ virgolette' ;;
+    *) echo uno; echo due >&2; exit 3 ;;
+esac
+A
+chmod +x "$C"/bin/*
+cat > "$C/prova.sh" <<'A'
+export PATH="$PWD/bin:$PATH"; ctl() { usr/sbin/firewallo-ctl "$@"; }
+no() { ctl --json tool "$@" > no.out 2>&1; echo "$? $*" >> no.rc; cat no.out >> no.json; }
+finito() { for i in {1..60}; do ctl --json tool read $1 | grep -q '"running":false' && return; sleep 0.1; done; }
+ip link set lo up; T=run/firewallo/tools
+ctl --json tool > elenco.json
+a=$(ctl tool start ping corto count 3 size 9); finito $a; ctl --json tool read $a > corto.json; ctl --json tool read $a 4 > salto.json; stat -c %a $T $T/$a $T/$a/out > modi
+for x in 'ping' 'ping a;b' 'ping $(id)' 'ping corto count 101' 'ping corto from ..' 'ping corto from nonce' 'ping corto forte si' 'ping corto count' 'boh x' 'iperf h udp 0' 'port h' 'port h 70000' 'route nome' 'route 10.0.0.0/8' 'connections host a' 'dns' 'dns x A @y'; do no start $x; done
+no start; no start ping -f; no start ping 'a b'; no read ../../etc; no read 0123456789ab; no read $a -1; no stop x; no boh
+wc -l < ping.log > lanciati
+l=$(ctl tool start ping lento); s=$(ctl tool start ping sordo); ctl tool start ping lento > id3; ctl tool start ping lento > id4; no start ping quinto
+ctl --json tool > quattro.json; sleep 0.4; ctl --json tool read $l > gira.json
+date +%s%N > t0; ctl --json tool stop $l > ferma.json; ctl --json tool read $l > fermo.json; date +%s%N > t1
+ctl tool stop $s > sordo.out; ctl --json tool read $s > sordo.json; ctl tool stop $(cat id3) > /dev/null; ctl tool stop $(cat id4) > /dev/null
+b=$(ctl tool start ping tanto); finito $b; date +%s%N > t2; ctl --json tool read $b > tanto.json; date +%s%N > t3
+ip link add w1 type dummy; ip addr add 10.1.0.1/24 dev w1; ip link set w1 up; ip link add l1 type dummy; ip addr add 10.2.0.1/24 dev l1; ip link set l1 up
+echo '3|riserva|w1||' > run/firewallo/sdwan; for x in w1 l1; do r=$(ctl tool start ping corto from $x); finito $r; done; tail -2 ping.log > segno
+tail -2 setpriv.log | sed 's/ ping .*//' > utente
+r=$(ctl tool start route 10.1.0.9 from 10.2.0.7); finito $r; ctl tool read $r > rotta
+r=$(ctl tool start port 127.0.0.1 9); finito $r; ctl --json tool read $r > porta.json
+for i in {10..32}; do cp -r $T/$a $T/aaaaaaaaaa$i; done; ctl tool start ping corto > /dev/null; ls $T | grep -v lock | wc -l > restano
+r=$(ls -t $T | grep -v lock | sed -n 5p); touch -d '2 hours ago' $T/$r; r2=$(ctl tool start ping corto); [ -e $T/$r ]; echo $? > vecchio
+A
+json() { python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not ($2))" "$C/$1"; }
+( cd "$C" && unshare -rn bash prova.sh ) > "$C/out" 2>&1
+check "elenco: strumenti, presenti e pacchetti" json "elenco.json" 'len(d["tools"]) == 9 and d["running"] == [] and all(set(t) == {"name", "present", "package"} for t in d["tools"]) and [t["package"] for t in d["tools"] if t["name"] == "mtr"] == ["mtr-tiny"]'
+check "uscita, errori compresi, e codice" json "corto.json" 'd["tool"] == "ping" and d["running"] is False and d["exit"] == 3 and d["text"] == "uno\ndue\n" and d["size"] == 8 and d["truncated"] is False'
+check "lettura dal punto in cui si era" json "salto.json" 'd["text"] == "due\n" and d["size"] == 8'
+check "file leggibili solo da root" bash -c "[ \"\$(paste -sd' ' '$C/modi')\" = '700 700 600' ]"
+check "parole sbagliate: rifiutate, niente parte" bash -c "[ \$(wc -l < '$C/no.rc') = 26 ] && ! grep -q '^0' '$C/no.rc' && [ \$(grep -c '\"ok\":false' '$C/no.json') = 26 ] && grep -qx 1 '$C/lanciati' || { cat '$C/no.rc' '$C/no.json' '$C/lanciati'; false; }"
+check "al massimo quattro insieme" bash -c "grep -q '^1 start ping quinto' '$C/no.rc' && [ \$(grep -o '\"id\"' '$C/quattro.json' | wc -l) = 4 ]"
+check "si legge mentre gira" json "gira.json" 'd["running"] is True and d["exit"] is None and d["text"].startswith("giro 1\n")'
+check "stop: subito, con il riassunto" bash -c "grep -q '\"ok\":true' '$C/ferma.json' && grep -q '\"running\":false.*riassunto' '$C/fermo.json' && [ \$(( (\$(cat '$C/t1') - \$(cat '$C/t0')) / 1000000 )) -lt 2500 ] || { cat '$C/ferma.json' '$C/fermo.json'; false; }"
+check "stop: anche uno che non vuole" json "sordo.json" 'd["running"] is False'
+check "uscita troppo lunga: tagliata, e si legge in fretta" bash -c "python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"truncated\"] and d[\"size\"] == 262144 == len(d[\"text\"])' '$C/tanto.json' && [ \$(( (\$(cat '$C/t3') - \$(cat '$C/t2')) / 1000000 )) -lt 3000 ]"
+check "da una linea SD-WAN: con il suo segno, le altre senza" bash -c "grep -q -- '-I w1 -m 50331648 corto' '$C/segno' && tail -1 '$C/segno' | grep -q -- '-I l1 corto' || { cat '$C/segno'; false; }"
+check "utente senza privilegi; per il segno solo i permessi di rete" bash -c "tail -1 '$C/utente' | grep -q -- '--reuid=nobody.*--bounding-set=-all,+net_raw\$' && head -1 '$C/utente' | grep -q -- '--bounding-set=-all,+net_raw,+net_admin\$' || { cat '$C/utente'; false; }"
+check "rotta di un'altra macchina: come se arrivasse dalla sua rete" grep -q '10.1.0.9 from 10.2.0.7 dev w1' "$C/rotta"
+check "porta chiusa" json "porta.json" 'd["exit"] == 1 and "refused" in d["text"]'
+check "ne restano venti, i vecchi vanno via" bash -c "[ \$(cat '$C/restano') -le 20 ] && [ \$(cat '$C/restano') -ge 19 ] && grep -qx 1 '$C/vecchio' || { cat '$C/restano' '$C/vecchio'; false; }"
+
 # ---------- Controllo di firewallo.conf ----------
 echo "== Controllo di firewallo.conf"
 cc() { # caso: crea la configurazione, lancia check_conf con interfacce finte

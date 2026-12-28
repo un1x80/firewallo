@@ -1,0 +1,172 @@
+# shellcheck shell=bash
+#tools.lib: network tools started from the firewall ("firewallo-ctl tool"). They run in the background, as an unprivileged user, and their
+#output is read a piece at a time. Every word is checked: no free options, nothing goes through a shell.
+TOOLS_DIR="$APPLY_DIR/tools"
+TOOLS_MAX=4         #running together
+TOOLS_KEEP=20       #finished ones kept, for an hour
+TOOLS_SIZE=262144   #bytes of output
+#name|program|package
+TOOLS="ping|ping|iputils-ping
+trace|traceroute|traceroute
+mtr|mtr|mtr-tiny
+iperf|iperf3|iperf3
+dns|dig|bind9-dnsutils
+port|bash|bash
+route|ip|iproute2
+neigh|ip|iproute2
+connections|conntrack|conntrack"
+
+tool_host_ok () { # address or name
+[[ "$1" != */* ]] && addr_ok "$1" && return 0
+[[ "$1" =~ ^[a-zA-Z0-9_]([a-zA-Z0-9_.-]{0,252})$ ]]
+}
+tool_num () { # value from to what -> NUM
+[[ "$1" =~ ^[0-9]{1,6}$ ]] && NUM=$((10#$1)) && [ $NUM -ge "$2" ] && [ $NUM -le "$3" ] || fail 2 "$4 must be between $2 and $3"
+}
+tool_dev () { # interface -> DEV MARK. The mark of an SD-WAN line sends the packets out of that line, whichever is in use
+if_ok "$1" && [[ "$1" != -* ]] && ip link show dev "$1" > /dev/null 2>&1 || fail 1 "there is no interface '$1'"
+local id
+DEV=$1 ; MARK="" ; id=$(awk -F'|' -v d="$1" '/^[0-9]/ && $3 == d {print $1 ; exit}' "$SDWAN_RUN" 2>/dev/null)
+[ "$id" = "" ] || MARK=$((id << 24))
+}
+#Words of the command -> CMD_LINE, SECS (longest time), AS (user) and CAPS, the only privileges it keeps
+tool_words () { # tool words...
+local tool=$1 host="" count=10 size=56 port="" time=10 streams=1 reverse="" udp="" type="" server="" from="" NUM DEV="" MARK=""
+shift ; CAPS="" ; SECS=20 ; AS=(--reuid=nobody --regid=nogroup --clear-groups)
+case "$tool" in
+	ping|trace|mtr|iperf|port|dns|route)
+		host=$1 ; [ $# -gt 0 ] || fail 2 "$tool: the address is missing" ; shift
+		tool_host_ok "$host" || fail 2 "wrong address '$host'" ;;
+esac
+case "$tool" in
+	port) tool_num "$1" 1 65535 "the port" ; port=$NUM ; shift ;;
+	dns) case "${1^^}" in A|AAAA|MX|TXT|NS|PTR|SOA|CNAME|SRV|CAA) type=${1^^} ; shift ;; esac
+		if [ $# -gt 0 ] ; then tool_host_ok "$1" || fail 2 "wrong server '$1'" ; server=$1 ; shift ; fi ;;
+esac
+while [ $# -gt 0 ] ; do
+	case "$tool:$1" in
+		iperf:reverse) reverse=yes ; shift ; continue ;;
+		ping:count|ping:size|ping:from|trace:from|mtr:count|mtr:from|iperf:port|iperf:time|iperf:streams|iperf:udp|route:from|connections:host|connections:port) ;;
+		*) fail 2 "$tool: unknown word '$1'" ;;
+	esac
+	[ $# -gt 1 ] || fail 2 "$1: the value is missing"
+	case "$tool:$1" in
+		*:count) tool_num "$2" 1 100 count ; count=$NUM ;;
+		*:size) tool_num "$2" 0 65000 size ; size=$NUM ;;
+		*:port) tool_num "$2" 1 65535 "the port" ; port=$NUM ;;
+		*:time) tool_num "$2" 1 60 time ; time=$NUM ;;
+		*:streams) tool_num "$2" 1 16 streams ; streams=$NUM ;;
+		*:udp) tool_num "$2" 1 1000 "udp (Mbit/s)" ; udp=$NUM ;;
+		route:from|*:host) [[ "$2" != */* ]] && addr_ok "$2" || fail 2 "wrong address '$2'" ; from=$2 ;;
+		*:from) tool_dev "$2" ;;
+	esac
+	shift 2
+done
+case "$tool" in
+	ping) CAPS=net_raw ; SECS=$((count+15))
+		#Only net_admin lets ping set the mark, and in Debian 12 the file of ping takes it away from everybody but root
+		[ "$MARK" = "" ] || { CAPS=net_raw,+net_admin ; AS=(--clear-groups) ; }
+		 CMD_LINE=(ping -n -O -c $count -s $size -W 2 ${DEV:+-I "$DEV"} ${MARK:+-m "$MARK"} "$host") ;;
+	trace) CAPS=net_raw ; SECS=120 ; CMD_LINE=(traceroute -n -w 2 ${DEV:+-i "$DEV"} ${MARK:+--fwmark="$MARK"} "$host") ;;
+	mtr) CAPS=net_raw ; SECS=$((count+30)) ; CMD_LINE=(mtr --raw -n -c $count ${DEV:+-I "$DEV"} ${MARK:+-M "$MARK"} "$host") ;;
+	iperf) SECS=$((time+20)) ; CMD_LINE=(iperf3 -c "$host" -p "${port:-5201}" -t $time -P $streams ${reverse:+-R} ${udp:+-u -b "${udp}M"} --connect-timeout 5000 --forceflush) ;;
+	dns) CMD_LINE=(dig +time=3 +tries=2 ${server:+"@$server"})
+		if [ "${type:-PTR}" = PTR ] && addr_ok "$host" ; then CMD_LINE+=(-x "$host") ; else CMD_LINE+=(-t "${type:-A}" -q "$host") ; fi ;;
+	#The text between quotes never changes: address and port are its arguments
+	# shellcheck disable=SC2016
+	port) SECS=10 ; CMD_LINE=(bash -c 'exec 3<> "/dev/tcp/$1/$2" && echo open' port "$host" "$port") ;;
+	route) addr_ok "$host" || fail 2 "route: an address is needed, not a name"
+		CMD_LINE=(ip route get "$host")
+		if [ "$from" != "" ] ; then
+			CMD_LINE+=(from "$from")
+			#The traffic of another machine is routed as if it came in from its network
+			ip route get "$from" 2>/dev/null | grep -q '^local ' || {
+				DEV=$(ip -o route get "$from" 2>/dev/null | sed -nE 's/.* dev ([^ ]+).*/\1/p')
+				[ "$DEV" != "" ] || fail 1 "there is no route to '$from'" ; CMD_LINE+=(iif "$DEV") ; }
+		fi ;;
+	neigh) CMD_LINE=(ip -j neigh) ;;
+	# shellcheck disable=SC2016
+	connections) CAPS=net_admin ; CMD_LINE=(bash -c '{ conntrack -L -f ipv4 ; conntrack -L -f ipv6 ; } 2> /dev/null | awk -v h="$1" -v p="$2" '\''
+		{ a = (h == "") ; b = (p == "") ; for (i = 1 ; i <= NF ; i++) { if ($i == "src=" h || $i == "dst=" h) a = 1 ; if ($i == "sport=" p || $i == "dport=" p) b = 1 } }
+		a && b { print ; if (++n == 200) exit }'\' connections "$from" "$port") ;;
+esac
+}
+
+#The lock belongs to the tool and its children: as long as somebody holds it the tool is running. A pid alone could be of another program
+tool_running () { ! flock -n "$TOOLS_DIR/$1/lock" true 2>/dev/null ; } # id
+tool_need () { # id
+[[ "$1" =~ ^[0-9a-f]{12}$ ]] && [ -d "$TOOLS_DIR/$1" ] || fail 1 "there is no tool with id '$1'"
+}
+tool_ids () { ls -t "$TOOLS_DIR" 2>/dev/null | grep -xE '[0-9a-f]{12}' ; } # the newest first
+tool_clean () { # -> ALIVE, how many are running
+local id n=0 ; ALIVE=0
+for id in $(tool_ids) ; do
+	if tool_running "$id" ; then ALIVE=$((ALIVE+1)) ; continue ; fi
+	n=$((n+1))
+	[ $n -lt $TOOLS_KEEP ] && [ "$(find "$TOOLS_DIR/$id" -maxdepth 0 -mmin -60)" != "" ] || rm -rf "${TOOLS_DIR:?}/${id:?}"
+done
+}
+tool_start () { # tool words...
+local row id d CMD_LINE=() AS=() SECS CAPS ALIVE program package
+row=$(grep "^$1|" <<< "$TOOLS") && [[ "$1" =~ ^[a-z]+$ ]] || fail 2 "unknown tool '$1'"
+tool_words "$@"
+IFS='|' read -r _ program package <<< "$row"
+command -v "$program" > /dev/null || fail 1 "$1 needs the package $package: apt install $package"
+mkdir -p -m 700 "$APPLY_DIR" "$TOOLS_DIR" && exec 6> "$TOOLS_DIR/lock" && flock -w 10 6 || fail 1 "cannot write in $TOOLS_DIR"
+tool_clean
+[ $ALIVE -lt $TOOLS_MAX ] || fail 1 "$TOOLS_MAX tools are already running: wait, or stop one"
+id=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n') ; d=$TOOLS_DIR/$id
+( umask 077 ; mkdir "$d" && echo "$1" > "$d/tool" && : > "$d/out" ) && exec 5> "$d/lock" && flock -n 5 || fail 1 "cannot write in $TOOLS_DIR"
+#stdbuf: without it head keeps the output until the end. INT first: ping and iperf3 answer with their summary. The signals must not stop the shell that writes the exit status
+# shellcheck disable=SC2016
+LC_ALL=C setsid bash -c 'd=$1 ; secs=$2 ; max=$3 ; shift 3 ; trap : TERM INT
+	timeout -s INT -k 3 "$secs" "$@" 2>&1 < /dev/null | stdbuf -o0 head -c "$max" > "$d/out" ; echo "${PIPESTATUS[0]}" > "$d/exit"' tool "$d" $SECS $TOOLS_SIZE \
+	setpriv "${AS[@]}" --inh-caps="-all${CAPS:+,+$CAPS}" --ambient-caps="-all${CAPS:+,+$CAPS}" --bounding-set="-all${CAPS:+,+$CAPS}" \
+	"${CMD_LINE[@]}" > /dev/null 2>&1 < /dev/null 6>&- &
+echo $! > "$d/pid"
+exec 5>&- 6>&-
+if [ "$JSON" = yes ] ; then printf '{"ok":true,"id":"%s"}\n' "$id" ; else echo "$id" ; fi
+}
+tool_read () { # id [bytes to skip]
+local d=$TOOLS_DIR/$1 skip=${2:-0} running=false size code text cut=false
+tool_need "$1" ; [[ "$skip" =~ ^[0-9]{1,7}$ ]] || fail 2 "wrong number '$skip'"
+#State before the output: when it says finished the text is complete
+! tool_running "$1" || running=true
+skip=$((10#$skip)) ; size=$(stat -c %s "$d/out") ; code=$(cat "$d/exit" 2>/dev/null)
+[ $skip -le "$size" ] || skip=$size
+[ "$size" -lt $TOOLS_SIZE ] || cut=true
+#The final dot keeps the last newline
+text=$(tail -c +$((skip+1)) "$d/out" | head -c $((size-skip)) | tr -d '\000' ; echo .) ; text=${text%.}
+if [ "$JSON" = yes ] ; then
+	printf '{"ok":true,"id":"%s","tool":"%s","running":%s,"exit":%s,"size":%s,"truncated":%s,"text":%s}\n' "$1" "$(cat "$d/tool")" $running "${code:-null}" "$size" $cut "$(json_str "$text")"
+else printf '%s' "$text" ; fi
+}
+tool_stop () { # id
+local sig i pid
+tool_need "$1"
+for sig in INT TERM KILL ; do
+	for i in 1 2 3 4 5 6 ; do
+		tool_running "$1" || break 2
+		pid=$(cat "$TOOLS_DIR/$1/pid" 2>/dev/null)
+		[ $i != 1 ] || [ "$pid" = "" ] || pkill -$sig -s "$pid"
+		sleep 0.25
+	done
+done
+! tool_running "$1" || fail 1 "cannot stop it"
+if [ "$JSON" = yes ] ; then echo '{"ok":true}' ; else echo "${CTL_TOOL_STOPPED:-Fermato.}" ; fi
+}
+tool_list () {
+local name program package present id sep="" a="" b=""
+while IFS='|' read -r name program package ; do
+	present=$(json_bool command -v "$program" 2>/dev/null | tail -1)
+	a="$a$sep{\"name\":\"$name\",\"present\":$present,\"package\":\"$package\"}" ; sep=,
+	[ "$JSON" = yes ] || printf '%-12s %s\n' "$name" "$([ "$present" = true ] && echo ok || echo "apt install $package")"
+done <<< "$TOOLS"
+sep=""
+for id in $(tool_ids) ; do
+	tool_running "$id" || continue
+	name=$(cat "$TOOLS_DIR/$id/tool") ; b="$b$sep{\"id\":\"$id\",\"tool\":\"$name\"}" ; sep=,
+	[ "$JSON" = yes ] || echo "$id $name"
+done
+[ "$JSON" != yes ] || printf '{"ok":true,"tools":[%s],"running":[%s]}\n' "$a" "$b"
+}
