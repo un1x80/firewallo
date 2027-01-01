@@ -1,4 +1,5 @@
 /var/log/firewallo/suricata/*.log /var/log/firewallo/suricata/*.json {
+	su firewallo-suricata firewallo-suricata
 	weekly
 	maxsize 200M
 	rotate 14

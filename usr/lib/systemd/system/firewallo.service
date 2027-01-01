@@ -7,7 +7,7 @@ Wants=network-pre.target
 Before=network-pre.target
 After=local-fs.target systemd-modules-load.service nftables.service
 RequiresMountsFor=/var/lib/firewallo /usr
-ConditionPathExists=/var/lib/firewallo/rules.nft
+# No condition on rules.nft: it is enabled only by saveconf, and without that file the rules come from /etc/firewallo
 
 # No ExecStop: stopping the service or shutting down must not open the firewall.
 # To open it on purpose use the "stop" menu entry.

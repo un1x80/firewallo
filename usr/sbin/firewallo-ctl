@@ -647,7 +647,7 @@ case "$what" in
 "")
 	[ ! -s "$IPS_DIR/active/count" ] || read -r n b < "$IPS_DIR/active/count"
 	state=$(suricata_state)
-	[ ! -r /run/firewallo-suricata.pid ] || mem=$(awk '/^VmRSS:/ {print int($2/1024)}' "/proc/$(cat /run/firewallo-suricata.pid)/status" 2>/dev/null) ; mem=${mem:-null}
+	[ ! -r /run/firewallo-suricata/suricata.pid ] || mem=$(awk '/^VmRSS:/ {print int($2/1024)}' "/proc/$(cat /run/firewallo-suricata/suricata.pid)/status" 2>/dev/null) ; mem=${mem:-null}
 	since=$(stat -c %Y "$IPS_RULES" 2>/dev/null) ; [ -s "$IPS_RULES" ] || since=null
 	zones=$(ips_loaded)
 	if [ "$JSON" = yes ] ; then
@@ -1401,7 +1401,7 @@ done_n () { if [ "$JSON" = yes ] ; then printf '{"ok":true,"n":%s,"message":%s}\
 
 # ---------- read, write ----------
 # Files that can be edited by hand, as from the menu. They are scripts run by root: who can write them controls the machine.
-# With FIREWALLO_CTL_EDIT=no in the line of authorized_keys write and import are refused
+# With FIREWALLO_CTL_EDIT=no in the line of authorized_keys write, import and export to a file are refused
 named_file () { # name -> FILE, KIND
 KIND=bash
 case "$1" in
@@ -1466,6 +1466,7 @@ done_ok "$FILE"
 do_export () {
 local root=${DIRCONF%/*/*}
 if [ "$1" != "" ] ; then
+	edit_allowed	#a path chosen by the caller, written by root: any file could be overwritten
 	( umask 077 ; tar -C "$root/" -czf "$1" etc/firewallo ) && done_ok "$1" || fail 1 "cannot write $1"
 elif [ "$JSON" = yes ] ; then
 	printf '{"ok":true,"data":"%s"}\n' "$(tar -C "$root/" -cz etc/firewallo | base64 -w 0)"
@@ -1617,7 +1618,7 @@ out=$(check_process_firewallo) || fail 1 "$(plain <<< "$out")"
 lock
 #A second apply without confirm: the rules from before the first one stay aside, the last confirmed ones
 if ! apply_pending ; then
-	( umask 077 ; { echo "flush ruleset" ; rules_list ; } > "$APPLY_PREV.new" ) &&
+	( umask 077 ; rules_write "$APPLY_PREV.new" "flush ruleset" ) && { ! fw_running || rules_closed "$APPLY_PREV.new" ; } &&
 	$NFT -c -f "$APPLY_PREV.new" 2>/dev/null || { rm -f "$APPLY_PREV.new" ; fail 1 "cannot save the running rules, nothing was changed" ; }
 	route_keep ; sdwan_keep ; sites_keep
 	mv "$APPLY_PREV.new" "$APPLY_PREV"

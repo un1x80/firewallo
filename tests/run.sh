@@ -398,6 +398,47 @@ check "configurazione per iptables: start rifiuta e lascia le regole attive" bas
 senza_iptables() { ! grep -rnE '(^|[^a-z-])ip6?tables(-save|-restore)? +-|\$\{?IPT\b' "$REPO/usr/libexec" "$REPO/usr/sbin" "$REPO/usr/share/firewallo/bin" "$REPO/usr/share/firewallo/lib" "$REPO/ansible"; }
 check "nessun comando iptables rimasto nel programma" senza_iptables
 
+# ---------- Mai senza regole ----------
+echo "== Mai senza regole: avvio e disco pieno"
+prepare chiuso; C=$W/chiuso; set_conf chiuso LANIF 'lan0'
+cat > "$C/prova.sh" <<'A'
+systemctl() { :; }; export -f systemctl
+mkdir -p var/lib/firewallo run var/log/firewallo; R=var/lib/firewallo/rules.nft; G=etc/firewallo/firewallo.conf
+. usr/share/firewallo/lib/firewallo.lib
+b() { nft flush ruleset; bash usr/libexec/firewallo/firewallo-boot > b_$1.out 2>&1; echo $? > b_$1.rc; nft list ruleset > b_$1; }
+bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; save_rules > salva 2>&1; cp $R buono; cp $G conf
+: > $R; b vuoto; echo "flush ruleset" > $R; b flush; rm $R; b sparito
+head -c 900 buono > $R; : > $G; b niente; grep '^LANIF' conf > $G; b lan; echo 'LANIF=("lan0;drop" "x y")' > $G; b strana
+fw_emergency; echo $? > emergenza.rc; save_rules > emergenza 2>&1; echo $? >> emergenza.rc; save_status > emergenza_stato 2>&1
+cp conf $G; . $G; bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; fw_emergency; echo $? >> emergenza.rc
+mount -t tmpfs -o size=48k tmpfs var/lib/firewallo; cp buono $R; head -c 100000 /dev/zero > var/lib/firewallo/pieno 2>/dev/null
+save_rules > pieno 2>&1; echo $? > pieno.rc; cmp buono $R > /dev/null; echo $? >> pieno.rc; ls var/lib/firewallo > pieno_file; umount var/lib/firewallo
+mount -t tmpfs -o size=4k tmpfs run/firewallo; usr/sbin/firewallo-ctl apply 30 > apply_pieno 2>&1; echo $? >> pieno.rc; nft list chain inet filter INPUT | grep -c 'policy drop' >> pieno.rc; umount run/firewallo
+# nftables.service acceso: lo stato lo dice, save lo spegne senza il suo ExecStop
+cat > sc <<'B'
+echo "$*" >> chiamate
+case "$*" in "show -p ActiveState"*) [ -e spento ] || printf 'ActiveState=active\nUnitFileState=enabled\n' ;; "stop nftables"*) touch spento ;; *is-active*) ! [ -e spento ] ;; esac
+B
+systemctl() { bash sc "$@"; }
+mkdir() { case "$*" in *nftables.service.d*) command mkdir -p dropin ;; *) command mkdir "$@" ;; esac; }
+save_status > nft_prima 2>&1; echo $? > nft.rc; sed -i 's#^local d=/run/systemd.*#local d=dropin#' usr/share/firewallo/lib/firewallo.lib; . usr/share/firewallo/lib/firewallo.lib
+save_rules > nft_salva 2>&1; save_status > nft_dopo 2>&1; ls dropin > nft_resta 2>&1
+A
+( cd "$C" && unshare -rnm bash prova.sh ) > "$C/out" 2>&1
+chiuso() { grep -q 'hook input .*policy drop' "$C/b_$1" && grep -q 'hook forward .*policy drop' "$C/b_$1"; }
+parte() { chiuso "$1" && [ "$(cat "$C/b_$1.rc")" = 0 ] && grep -q 'jump lan2fw' "$C/b_$1"; }
+check "file delle regole vuoto: parte dalla configurazione" parte vuoto
+check "file con il solo flush: parte dalla configurazione" parte flush
+check "file sparito: parte dalla configurazione" parte sparito
+check "neanche la configurazione: tutto chiuso, SSH solo da indirizzi privati" bash -c "grep -q 'hook input .*policy drop' '$C/b_niente' && grep -q 'ip saddr { 10.0.0.0/8.*tcp dport 22' '$C/b_niente' && grep -qx 1 '$C/b_niente.rc'"
+check "si legge solo la LAN: SSH da lì" bash -c "grep -q 'hook input .*policy drop' '$C/b_lan' && grep -q 'iifname \"lan0\" tcp dport 22' '$C/b_lan' && ! grep -q 'saddr' '$C/b_lan'"
+check "interfacce scritte male: non finiscono nelle regole" bash -c "grep -q 'hook input .*policy drop' '$C/b_strana' && ! grep -q 'lan0' '$C/b_strana'"
+check "regole di emergenza: dette nello stato, mai salvate, start le toglie" bash -c "[ \"\$(tr -d '\n' < '$C/emergenza.rc')\" = 011 ] && grep -qE 'emergenza|mergency' '$C/emergenza_stato'"
+check "disco pieno: save dà errore e restano le regole di prima" bash -c "[ \"\$(sed -n 1,2p '$C/pieno.rc' | tr -d '\n')\" = 10 ] && [ \"\$(paste -sd' ' '$C/pieno_file')\" = 'pieno rules.nft' ] || { cat '$C/pieno' '$C/pieno.rc' '$C/pieno_file'; false; }"
+check "disco pieno: apply non parte, regole intatte" bash -c "[ \"\$(sed -n 3,4p '$C/pieno.rc' | tr -d '\n')\" = 11 ] || { cat '$C/apply_pieno' '$C/pieno.rc'; false; }"
+check "nftables.service acceso: detto nello stato, spento da save senza svuotare" bash -c "grep -qx 0 '$C/nft.rc' && grep -q nftables.service '$C/nft_prima' && ! grep -q 'nftables.service' '$C/nft_dopo' && grep -qx 'disable nftables.service' '$C/chiamate' && grep -qx 'stop nftables.service' '$C/chiamate' && [ \$(grep -c daemon-reload '$C/chiamate') = 2 ] || { cat '$C/chiamate' '$C/nft_prima' '$C/nft_dopo'; false; }"
+check "servizio di Suricata: non root, un solo permesso" bash -c "U='$REPO/usr/lib/systemd/system/firewallo-suricata.service'; grep -qx 'User=firewallo-suricata' \$U && grep -qx 'CapabilityBoundingSet=CAP_NET_ADMIN' \$U && grep -q '^u firewallo-suricata ' '$REPO/debian/firewallo.sysusers'"
+
 # ---------- firewallo-ctl ----------
 echo "== firewallo-ctl"
 prepare ctl; C=$W/ctl; echo 'VERS="9.9"' > "$C/usr/share/firewallo/lib/version"
@@ -519,7 +560,7 @@ no read ../passwd; no read /etc/passwd; no write route sbagliato aGE=; no write 
 no write conf $(md $E/firewallo.conf) $(echo 'LANIF="x"' | base64 -w0); no logs 5m; no import base64:aGVsbG8=
 mkdir -p male/etc/firewallo; cp $E/firewallo.conf male/etc/firewallo; ln -s /etc/passwd male/etc/firewallo/link; tar -C male -czf male.tar.gz etc; no import male.tar.gz
 rm male/etc/firewallo/link; tar -C male -czf male2.tar.gz --transform 's|etc/firewallo/firewallo.conf|etc/firewallo/../../x|' -P etc; no import male2.tar.gz
-export FIREWALLO_CTL_EDIT=no; no write route $(md $E/route/firewallo.route) aGE=; no import copia.tar.gz; unset FIREWALLO_CTL_EDIT
+export FIREWALLO_CTL_EDIT=no; no write route $(md $E/route/firewallo.route) aGE=; no import copia.tar.gz; echo mio > mio; ctl export mio > mio.out 2>&1; echo $? > mio.rc; ctl --json export > mio.json; echo $? >> mio.rc; unset FIREWALLO_CTL_EDIT
 printf 'WANIF=(ens19 \\\nppp0)\n' > conf_array; cp $E/firewallo.conf conf.buona; sed -i '/^WANIF=/d' $E/firewallo.conf; cat conf_array >> $E/firewallo.conf; md $E/firewallo.conf > array1; no conf set WANIF ens19; md $E/firewallo.conf > array2; cp conf.buona $E/firewallo.conf
 somma > dopo_no
 bash usr/libexec/firewallo/firewallo.nft start > start.out 2>&1; nft list ruleset > attive; ctl --json ruleset > ruleset.json; ctl --json last-start > last.json
@@ -543,6 +584,7 @@ check "nat move" json nat4.json '["10.11.0" in r["text"] for r in d["rules"]]==[
 check "nat edit: cambiata solo quella" json nat3.json '"ip saddr 10.8.0.0/24 counter masquerade" in d["rules"][2]["text"] and len(d["rules"])==3 and "8443" in d["rules"][0]["text"]'
 check "dpi: regole di traffico" json dpi.json 'd["names"]==["DNS_SOLO"] and "YouTube" in d["services"]'
 ! command -v suricata >/dev/null || check "dpi: servizi bloccati e sbloccati" json dpi.json 'd["blocked"]==["YouTube"]'
+check "chiave che non può cambiare i file: export solo dei dati, mai su un file" bash -c "[ \"\$(tr -d '\n' < '$C/mio.rc')\" = 10 ] && grep -qx mio '$C/mio' && grep -q '\"data\"' '$C/mio.json'"
 check "read e write: file cambiati" bash -c "grep -q ROTTA '$C/etc/firewallo/route/firewallo.route' && grep -q ip_forward '$C/sys/sysctl.d/firewallo.conf' && grep -q '# mio' '$C/sys/network/interfaces'"
 check "logs: solo righe del firewall, filtro" bash -c "python3 -I -c 'import json,sys; a=json.load(open(sys.argv[1]))[\"text\"]; b=json.load(open(sys.argv[2]))[\"text\"]; sys.exit(not (len(a.splitlines())==2 and len(b.splitlines())==1 and \"DROP\" in b))' '$C/logs.json' '$C/logs2.json'"
 check "comandi sbagliati: tutti rifiutati ($(wc -l < "$C/no.rc"))" bash -c "[ \$(wc -l < '$C/no.rc') = 54 ] && ! grep -q '^0' '$C/no.rc'"
@@ -1307,7 +1349,7 @@ mkdir -p "$C/bin" "$C/run" "$C/var/lib/firewallo" "$C/var/log/firewallo/suricata
 cat > "$C/bin/systemctl" <<A
 #!/bin/bash
 echo "\$*" >> $C/chiamate
-P=$C/run/firewallo-suricata.pid
+P=$C/run/firewallo-suricata/suricata.pid
 su() { [ -s \$P ] && kill -0 \$(cat \$P) 2>/dev/null; }
 giu() { su || return 0; p=\$(cat \$P); kill \$p; for i in {1..100}; do kill -0 \$p 2>/dev/null || break; sleep .1; done; rm -f \$P; }
 case "\$*" in *firewallo-suricata*) ;; *) exit 0 ;; esac
@@ -1367,8 +1409,8 @@ giro() { # nome: una riga con le risposte, poi il tempo di scrivere eve.json
 start; nft list ruleset > spento; ctl --json ips > spento.json
 # il servizio risulta acceso ma Suricata non legge ancora la coda
 # (da utente normale il file del kernel non si legge: se ne usa uno finto)
-sleep 100 & echo $! > run/firewallo-suricata.pid; NFQUEUE_LIST=/dev/null ctl --json ips > carica.json
-echo "    0  12345     0 2 65531     0     0        1  1" > coda; NFQUEUE_LIST=coda ctl --json ips > pronto.json; rm run/firewallo-suricata.pid
+mkdir -p run/firewallo-suricata; sleep 100 & echo $! > run/firewallo-suricata/suricata.pid; NFQUEUE_LIST=/dev/null ctl --json ips > carica.json
+echo "    0  12345     0 2 65531     0     0        1  1" > coda; NFQUEUE_LIST=coda ctl --json ips > pronto.json; rm run/firewallo-suricata/suricata.pid
 no ips alert; no ips zone lan2boh on; no ips zone fw2fw on; no ips zone wan2dmz forse; no ips ignore 1; no ips unignore 5; no ips pippo; no ips alerts 1y
 touch rete_giu; no ips update; rm rete_giu
 ctl --json ips update > update.json; ctl --json ips alert > alert.json; ctl --json ips zone wan2dmz wan2fw lan2wan on > zone.json
@@ -1444,7 +1486,7 @@ start; giro spento; nft list ruleset > spento
 ctl --json ips block > block.json; start; nft list ruleset > regole; giro regole; ctl --json ips > ips.json; ctl ips > ips.txt
 ctl ips zone wan2dmz lan2wan on > /dev/null; start; giro zone
 ctl edit wan2dmz 1 tcp 80 > /dev/null; ctl edit wan2fw 1 tcp 80 > /dev/null; ctl edit dmz2wan 1 tcp 80 > /dev/null; start; giro tolte; nft list ruleset > tolte
-kill $(cat run/firewallo-suricata.pid) $(jobs -p) 2>/dev/null
+kill $(cat run/firewallo-suricata/suricata.pid) $(jobs -p) 2>/dev/null
 A
 ( cd "$D" && timeout 110 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$D/out" 2>&1; C=$D
 g "IPS spento: le regole valgono e basta" spento 'wan2dmz:si wan2fw:si lan2wan:si dmz2wan:si'

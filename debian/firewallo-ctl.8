@@ -399,9 +399,12 @@ the output so far, at most 256 KB, after the given number of bytes. The last 20 
 .TP
 .B FIREWALLO_CTL_EDIT
 set to no, for example in the command of an SSH key, it refuses
-.B write
+.BR write ", " import
 and
-.BR import :
+.B export
+to a file
+.RB ( "\-\-json export" ,
+which only prints the data, still works):
 those files are scripts run by root, so who can write them controls the machine
 .SH OPTIONS
 .TP

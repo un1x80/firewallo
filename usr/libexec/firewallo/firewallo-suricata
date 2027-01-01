@@ -1,5 +1,30 @@
 #!/bin/bash
-# Starts Suricata for firewallo-suricata.service. With the IPS it uses the configuration written by ips.lib, otherwise that of the DPI.
+# Suricata for firewallo-suricata.service. With the IPS it uses the configuration written by ips.lib, otherwise that of the DPI.
+# "prepare" and "grant" are run by root, "run" by the user firewallo-suricata: Suricata reads what comes from the internet, a fault in it
+# must not give away the firewall. Without a word: prepare and run.
+WHO=firewallo-suricata
+LOGS=/var/log/firewallo/suricata
+RUNDIR=/run/firewallo-suricata
+
+#What Suricata reads belongs to root and is private: its group can read it, file by file, and nothing else
+as_user () { setpriv --reuid=$WHO --regid=$WHO --clear-groups --inh-caps=-all "$@" ; }
+grant () { # files...
+local f p part
+getent passwd $WHO > /dev/null || return 0
+for f in "$@" ; do
+	[ -e "$f" ] || continue
+	p="" ; set -f ; local IFS=/ ; set -- ${f#/} ; unset IFS ; set +f
+	for part in "$@" ; do
+		p="$p/$part"
+		if [ -d "$p" ] ; then as_user test -x "$p" || { chgrp $WHO "$p" && chmod g+x "$p" ; }
+		else as_user test -r "$p" || { chgrp $WHO "$p" && chmod g+r "$p" ; } ; fi
+	done
+done
+}
+grant_all () { grant "$SURICATA_RUN" "$SURICATA_YAML" "$DPI_RULES" "$SITES_ACTIVE" "$IPS_DIR/classification.config" "$IPS_DIR/active"/* ; }
+
+prepare () {
+local conf
 source /usr/share/firewallo/lib/firewallo.lib
 conf=$SURICATA_YAML
 if ips_configured ; then
@@ -10,4 +35,23 @@ fi
 #The signatures of the rules on sites and apps: kept apart, so they change without testing those of the IPS again
 sites_file
 echo "$conf $SITES_ACTIVE" > "$SURICATA_RUN"
-exec /usr/bin/suricata -D -q 0 -c "$conf" -s "$SITES_ACTIVE" --pidfile /run/firewallo-suricata.pid
+mkdir -p "$RUNDIR" "$LOGS" ; rm -f /run/firewallo-suricata.pid
+if getent passwd $WHO > /dev/null ; then
+	#-h: a link in there is changed, not what it points to
+	chmod 750 "$LOGS" ; chown -hR $WHO:$WHO "$LOGS"
+fi
+grant_all
+}
+run () {
+local conf sites
+read -r conf sites < "${SURICATA_RUN:-/run/firewallo-suricata.conf}" || exit 1
+#--set: a suricata.yaml changed by the user may still have the old path of the socket, where only root can write
+exec /usr/bin/suricata -D -q 0 -c "$conf" -s "$sites" --pidfile "$RUNDIR/suricata.pid" --set unix-command.filename="$RUNDIR/suricata.socket"
+}
+case "$1" in
+	prepare) prepare ;;
+	grant) source /usr/share/firewallo/lib/firewallo.lib ; grant_all ;;
+	run) run ;;
+	"") prepare ; run ;;
+	*) echo "usage: firewallo-suricata [prepare|grant|run]" >&2 ; exit 2 ;;
+esac

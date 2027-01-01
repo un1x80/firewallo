@@ -103,6 +103,15 @@ The release notes on GitHub are taken from here.
 - The comments in the program and in its configuration files are in English. Nothing else changes in those files.
 - `firewallo-ctl tool`: ping, traceroute, mtr, iperf3, DNS, a TCP port, route, neighbours and open connections, started from the firewall and read while they
   run. They have a longest time, at most 4 run together, and they do not run as full root. `mtr-tiny`, `traceroute`, `iperf3` and `bind9-dnsutils` are only suggested.
+- **Security and robustness fixes: update from the previous 27.1 test versions.**
+  - The firewall no longer stays open if the saved rules are missing, empty or damaged: at boot it starts from `/etc/firewallo`, and if that fails too it
+    closes everything but SSH from the LAN. Saving with a full disk now gives an error and keeps the rules saved before.
+  - `saveconf` turns off `nftables.service`, left on by 24.9.x, without touching the running rules: an update of the `nftables` package emptied them.
+    **After upgrading run `saveconf` once.** `status` says if it is needed. If you keep rules of your own in `/etc/nftables.conf`, move them to the files of Firewallo.
+  - Suricata no longer runs as root: it has its own user, `firewallo-suricata`, and only the permission it needs for the queue of the packets.
+    Its socket is now `/run/firewallo-suricata/suricata.socket`.
+  - With `FIREWALLO_CTL_EDIT=no`, `firewallo-ctl export` no longer writes to a file; `--json export` still works.
+  - The Ansible backup playbooks use private temporary files.
 
 ## 24.9.2 (in testing)
 

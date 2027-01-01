@@ -136,10 +136,10 @@ logging:
         level: info
         filename: suricata.log
 
-# Socket for suricatasc (e.g. suricatasc -c uptime /run/firewallo-suricata.socket)
+# Socket for suricatasc (e.g. suricatasc -c uptime /run/firewallo-suricata/suricata.socket)
 unix-command:
   enabled: yes
-  filename: /run/firewallo-suricata.socket
+  filename: /run/firewallo-suricata/suricata.socket
 
 stats:
   enabled: no

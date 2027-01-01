@@ -4,20 +4,41 @@
   become: true  # Per eseguire i comandi con privilegi di root
   tasks:
 
-    - name: Creare il backup della directory /etc/firewallo
-      ansible.builtin.command:
-        cmd: "tar -czf /tmp/firewallo_backup_{{ ansible_date_time.iso8601 }}.tar.gz /etc/firewallo"
-      register: backup_file_result
+    # Una directory con un nome a caso, che solo root può aprire
+    - name: Creare una directory temporanea privata
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: firewallo_
+      register: temporanea
 
-    - name: Imposta il percorso del file di backup creato
-      set_fact:
-        backup_file: "/tmp/firewallo_backup_{{ ansible_date_time.iso8601 }}.tar.gz"
+    - name: Imposta il percorso del file di backup
+      ansible.builtin.set_fact:
+        backup_file: "{{ temporanea.path }}/firewallo_backup_{{ ansible_date_time.iso8601 }}.tar.gz"
 
-    - name: Copiare il file di backup nella macchina locale
-      fetch:
-        src: "{{ backup_file }}"
-        dest: "/var/ansible/firewallo/backup/"
-        flat: yes
+    - name: Creare il backup e copiarlo nella macchina locale
+      block:
+        - name: Creare il backup della directory /etc/firewallo
+          ansible.builtin.command:
+            argv: [tar, -czf, "{{ backup_file }}", /etc/firewallo]
+          changed_when: true
+
+        - name: Copiare il file di backup nella macchina locale
+          ansible.builtin.fetch:
+            src: "{{ backup_file }}"
+            dest: "/var/ansible/firewallo/backup/"
+            flat: true
+      always:
+        - name: Togliere la directory temporanea
+          ansible.builtin.file:
+            path: "{{ temporanea.path }}"
+            state: absent
+
+    - name: Backup locale leggibile solo da chi lo ha creato
+      ansible.builtin.file:
+        path: "/var/ansible/firewallo/backup/{{ backup_file | basename }}"
+        mode: '0600'
+      delegate_to: localhost
+      become: false
 
     # Si usa il backup appena scaricato invece di rsync (synchronize): rsync apre una sua
     # connessione SSH e, se in Semaphore l'accesso è con password, resta bloccato ad aspettarla

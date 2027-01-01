@@ -182,6 +182,31 @@ unshare -n bash -c "$NFT -f \"\$1\" && $NFT list ruleset" _ "$1" 2>/dev/null
 }
 
 #Is the firewall on? "ip filter" is the table of the versions up to 24.9.2: after the upgrade it stays active until start
+fw_emergency () { $NFT list chain inet filter INPUT 2>/dev/null | grep -q '"firewallo emergency"' ; }
+#The running rules in a file, after the first line $2. Fails if even one byte is missing (disk full): nft accepts a cut or empty file too
+rules_write () { # file first-line
+local text
+text=$(rules_list) && printf '%s\n' "$2" "$text" > "$1" && sync "$1" && cmp -s "$1" <(printf '%s\n' "$2" "$text")
+}
+#Does the file close the firewall? Rules that leave INPUT open must never be loaded at boot
+rules_closed () { # file
+awk '/^table (inet|ip) filter \{/ { t = 1 } /^}/ { t = 0 } /^\tchain / { c = $2 } t && c == "INPUT" && /policy drop;/ { ok = 1 } END { exit !ok }' "$1"
+}
+#nftables.service empties the rules when it stops, and the nftables package restarts it when it is updated. Versions up to 24.9.2 turned it on
+nftables_on () { systemctl show -p ActiveState -p UnitFileState nftables.service 2>/dev/null | grep -qxE 'ActiveState=active|UnitFileState=enabled' ; }
+nftables_off () {
+local d=/run/systemd/system/nftables.service.d
+nftables_on || return 0
+systemctl disable nftables.service 2>/dev/null
+if systemctl is-active --quiet nftables.service ; then
+	#Stopped without its ExecStop, which would empty the rules
+	mkdir -p "$d" && printf '[Service]\nExecStop=\n' > "$d/firewallo.conf" && systemctl daemon-reload &&
+	[ "$(systemctl show -p ExecStop --value nftables.service)" = "" ] && systemctl stop nftables.service
+	rm -f "$d/firewallo.conf" ; rmdir "$d" 2>/dev/null ; systemctl daemon-reload
+fi
+fw_running || geo_nft "$NFT" "$1"
+! nftables_on && color_text "yellow" "${SAVE_NFTABLES_OFF:-Disattivato nftables.service: fermandosi svuotava le regole. Al boot le carica firewallo.service.}"
+}
 fw_running () {
 { $NFT list chain inet filter INPUT 2>/dev/null || $NFT list chain ip filter INPUT 2>/dev/null ; } | grep -q 'policy drop'
 }
@@ -230,6 +255,16 @@ if [ "$running" != "" ] && ! sites_saved ; then
 	pending=0
 fi
 
+if fw_emergency ; then
+	color_text "red" "${SAVE_EMERGENCY:-Regole di emergenza: al boot non si è caricato altro. Passa solo SSH dalla LAN. Controlla /etc/firewallo, poi start e saveconf.}"
+	pending=0
+fi
+
+if [ -s "$saved" ] && nftables_on ; then
+	color_text "red" "${SAVE_NFTABLES:-nftables.service è attivo: quando si ferma o si aggiorna svuota le regole. Usa saveconf, che lo disattiva senza toccarle.}"
+	pending=0
+fi
+
 if [ -s "$saved" ] && ! systemctl is-enabled --quiet "$service" 2>/dev/null ; then
 	color_text "red" "$service ${SAVE_BOOT_OFF:-è disattivato: al boot le regole salvate non si caricano. Usa saveconf.}"
 	pending=0
@@ -259,9 +294,15 @@ fi
 if ! fw_running ; then
 	color_text "red" "${SAVE_NOT_RUNNING:-ERRORE: firewall non avviato, regole non salvate.}" ; return 1
 fi
+if fw_emergency ; then
+	color_text "red" "${SAVE_NOT_EMERGENCY:-ERRORE: sono attive le regole di emergenza, non salvate. Prima: start.}" ; return 1
+fi
 mkdir -p "$(dirname "$saved")"
-tmp=$(mktemp "$saved.XXXXXX") || return 1
-{ echo "#!/usr/sbin/nft -f" ; echo "flush ruleset" ; rules_list ; } > "$tmp"
+tmp=$(mktemp "$saved.XXXXXX") || { color_text "red" "${SAVE_NOT_WRITTEN:-ERRORE: non riesco a scrivere (disco pieno?), restano le regole salvate prima:} $saved" ; return 1 ; }
+if ! rules_write "$tmp" $'#!/usr/sbin/nft -f\nflush ruleset' || ! rules_closed "$tmp" ; then
+	rm -f "$tmp"
+	color_text "red" "${SAVE_NOT_WRITTEN:-ERRORE: non riesco a scrivere (disco pieno?), restano le regole salvate prima:} $saved" ; return 1
+fi
 if ! $NFT -c -f "$tmp" ; then #Save only if nft can read it back
 	rm -f "$tmp"
 	color_text "red" "${SAVE_FAILED:-ERRORE: nft non riesce a rileggere le regole, $saved non è stato cambiato.}" ; return 1
@@ -269,6 +310,7 @@ fi
 chmod 600 "$tmp" && mv "$tmp" "$saved" || return 1
 systemctl disable iptables-restore.service 2>/dev/null #the versions up to 24.9.2 made it
 systemctl enable firewallo.service || return 1
+nftables_off "$saved" || color_text "red" "${SAVE_NFTABLES:-nftables.service è attivo: quando si ferma o si aggiorna svuota le regole. Usa saveconf, che lo disattiva senza toccarle.}"
 route_save || return 1
 sdwan_save || return 1
 sites_save || return 1
@@ -452,14 +494,18 @@ grep -vF "msg:\"firewallo: $1\";" "$DPI_RULES" > "$tmp" ; cat "$tmp" > "$DPI_RUL
 #Applies block.rules and the rules of the IPS: first it tests them with suricata -T. If they are wrong block.rules goes back as it was;
 #with "ips" it is not touched, the caller takes care of it
 suricata_apply () { # [ips]
-    local out conf=$SURICATA_YAML
+    local out tmp conf=$SURICATA_YAML
     echo "${DPI_TESTING:-Controllo delle regole con Suricata...}"
     if ips_configured ; then
         out=$(ips_build 2>&1) || { color_text "red" "${IPS_BUILD_FAILED:-Non riesco a scrivere le regole per IPS:}" ; echo "$out" | tail -3 ; [ "$1" = ips ] || cp -p "$DPI_RULES.bck" "$DPI_RULES" ; return 1 ; }
         conf="$IPS_DIR/new/suricata.yaml"
     fi
     sites_file
-    if ! out=$(suricata -T -c "$conf" -s "$SITES_ACTIVE" 2>&1) ; then
+    #-l: root must not write in the directory of the logs, which belongs to the user of Suricata
+    tmp=$(mktemp -d) || return 1
+    out=$(suricata -T -c "$conf" -s "$SITES_ACTIVE" -l "$tmp" 2>&1) ; set -- "$1" $?
+    rm -rf "$tmp"
+    if [ "$2" != 0 ] ; then
         [ "$1" = ips ] || cp -p "$DPI_RULES.bck" "$DPI_RULES"
         color_text "red" "${DPI_TEST_FAILED:-Regole non valide, rimesse quelle di prima:}"
         echo "$out" | grep -iE 'error|err:' | tail -5

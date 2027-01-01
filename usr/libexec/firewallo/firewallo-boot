@@ -1,11 +1,51 @@
 #!/bin/bash
 # Boot of the machine (firewallo.service): loads the rules saved with saveconf.
-# If nft refuses them the machine must not stay open: it starts from the configuration in /etc/firewallo.
+# If they are not loaded, or leave the firewall open, it starts from the configuration in /etc/firewallo. If that is no good either it loads
+# emergency rules: everything is closed but SSH from the LAN.
 RULES="/var/lib/firewallo/rules.nft"
+NFT=/usr/sbin/nft
 source /usr/share/firewallo/lib/geo.lib
+closed () { { $NFT list chain inet filter INPUT || $NFT list chain ip filter INPUT ; } 2>/dev/null | grep -q 'policy drop' ; }
 #The signatures of the rules on sites and apps go with the saved rules. Suricata starts later
 SITES="/var/lib/firewallo/sites"
 [ ! -e "$SITES/saved.rules" ] || cp -p "$SITES/saved.rules" "$SITES/active.rules"
-geo_nft /usr/sbin/nft "$RULES" && exit 0
+#nft accepts an empty file too: what counts is what is running afterwards
+[ -s "$RULES" ] && geo_nft $NFT "$RULES" && closed && exit 0
 echo "firewallo: $RULES not loaded, starting from /etc/firewallo" >&2
-exec /usr/libexec/firewallo/firewallo.nft start
+/usr/libexec/firewallo/firewallo.nft start ; rc=$?
+closed && exit $rc
+
+# ---------- emergency ----------
+echo "firewallo: no rules could be loaded, everything is closed but SSH from the LAN: check /etc/firewallo" >&2
+#Words of the files are used only if they are what they should be
+lan=$( (source /etc/firewallo/firewallo.conf ; printf '%s\n' ${LANIF[*]}) 2>/dev/null | grep -xE '[a-zA-Z0-9._-]{1,15}' | sed 's/.*/"&"/' | paste -sd,)
+ports=$(sed -nE 's/^[[:space:]]*[Pp][Oo][Rr][Tt][[:space:]=]+([0-9]{1,5})[[:space:]]*$/\1/p' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | sort -u | paste -sd,)
+ssh="tcp dport { ${ports:-22} } counter accept"
+#Without a known LAN: from private addresses, so the machine can still be reached
+if [ "$lan" != "" ] ; then ssh="iifname { $lan } $ssh"
+else ssh="ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } $ssh ; ip6 saddr { fe80::/10, fc00::/7 } $ssh" ; fi
+base () { # rules for SSH
+$NFT -f - <<R
+flush ruleset
+table inet filter {
+	chain INPUT {
+		type filter hook input priority 0; policy drop;
+		iifname "lo" accept comment "firewallo emergency"
+		ct state established,related accept
+		icmp type echo-request limit rate 10/second accept
+		icmpv6 type { echo-request, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		udp sport 67 udp dport 68 accept
+		udp sport 547 udp dport 546 accept
+		${1// ; /$'\n'}
+	}
+	chain FORWARD {
+		type filter hook forward priority 0; policy drop;
+	}
+	chain OUTPUT {
+		type filter hook output priority 0; policy accept;
+	}
+}
+R
+}
+base "$ssh" || base "tcp dport 22 ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept"
+exit 1

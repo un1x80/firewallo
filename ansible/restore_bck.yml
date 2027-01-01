@@ -4,19 +4,33 @@
   become: true  # Per eseguire i comandi con privilegi di root
   tasks:
 
-    - name: Caricare il file di backup sul server remoto
-      copy:
-        src: /var/ansible/firewallo/backup/{{ firewallo_bck }}.tar.gz
-        dest: /tmp/firewallo_backup.tar.gz
-        mode: '0644'
+    # Una directory con un nome a caso, che solo root può aprire
+    - name: Creare una directory temporanea privata
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: firewallo_
+      register: temporanea
 
-    - name: Estrarre il backup nella directory /etc/firewallo sovrascrivendo i file esistenti
-      ansible.builtin.unarchive:
-        src: /tmp/firewallo_backup.tar.gz
-        dest: /
-        remote_src: yes
-        extra_opts: [--overwrite]
-      register: bck_ok
+    - name: Caricare ed estrarre il backup
+      block:
+        - name: Caricare il file di backup sul server remoto
+          ansible.builtin.copy:
+            src: /var/ansible/firewallo/backup/{{ firewallo_bck }}.tar.gz
+            dest: "{{ temporanea.path }}/backup.tar.gz"
+            mode: '0600'
+
+        - name: Estrarre il backup nella directory /etc/firewallo sovrascrivendo i file esistenti
+          ansible.builtin.unarchive:
+            src: "{{ temporanea.path }}/backup.tar.gz"
+            dest: /
+            remote_src: true
+            extra_opts: [--overwrite]
+          register: bck_ok
+      always:
+        - name: Togliere la directory temporanea
+          ansible.builtin.file:
+            path: "{{ temporanea.path }}"
+            state: absent
 
     - name: Verificare i permessi corretti per la directory /etc/firewallo
       ansible.builtin.file:

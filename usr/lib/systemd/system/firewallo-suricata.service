@@ -7,15 +7,44 @@ ConditionPathExists=/usr/bin/suricata
 
 [Service]
 Type=forking
-PIDFile=/run/firewallo-suricata.pid
-ExecStart=/usr/libexec/firewallo/firewallo-suricata
+User=firewallo-suricata
+Group=firewallo-suricata
+RuntimeDirectory=firewallo-suricata
+RuntimeDirectoryMode=0750
+PIDFile=/run/firewallo-suricata/suricata.pid
+# +: root writes the configuration and lets the user read it, then Suricata starts without root
+ExecStartPre=+/usr/libexec/firewallo/firewallo-suricata prepare
+ExecStart=/usr/libexec/firewallo/firewallo-suricata run
 # With the IPS signatures a slow machine needs minutes
 TimeoutStartSec=10min
 # SIGUSR2: reloads the rules without stopping
+ExecReload=+/usr/libexec/firewallo/firewallo-suricata grant
 ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
-ProtectSystem=full
+
+# Only what the queue of the packets needs
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/var/log/firewallo/suricata
 ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
 
 [Install]
 WantedBy=multi-user.target
