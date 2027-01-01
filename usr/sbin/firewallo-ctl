@@ -132,7 +132,8 @@ usage: firewallo-ctl [--json] <command>
   last-start      output of the last start
   logs [1m|1h|1d|1w] [text]
                   firewall log lines, the last 500
-  tool            network tools started from the firewall: which ones are installed, which are running
+  tool            network tools started from the firewall: which ones are installed, which are running,
+                  and the command that installs the missing ones
   tool start ping <host> [count <1-100>] [size <bytes>] [from <interface>]
   tool start trace <host> [from <interface>]
   tool start mtr <host> [count <1-100>] [from <interface>]

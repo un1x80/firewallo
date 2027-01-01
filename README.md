@@ -153,6 +153,19 @@ firewallo-ctl version restore 7   # put its files back, then apply
 
 All the options are in `man firewallo-ctl`.
 
+### Network tools
+
+`firewallo-ctl tool` (from 27.1~test21; `trace` works from 27.1~test22) runs ping, traceroute, mtr, iperf3, DNS and other checks from the firewall. The programs it uses are not
+installed with Firewallo. To have them all, as root on the firewall:
+
+```bash
+apt install --no-install-recommends mtr-tiny traceroute iperf3 bind9-dnsutils conntrack iputils-ping
+firewallo-ctl tool      # "ok" next to each tool, or the command that installs the missing one
+```
+
+If `iperf3` asks whether to start as a daemon, answer no: it is only used to connect to a server elsewhere, and towards the internet it needs its port
+(5201) open in `fw2wan`. The rules do not have to be loaded again.
+
 ## 🛠️ Build and test
 
 The package is built with debhelper: `apt install --no-install-recommends debhelper`.

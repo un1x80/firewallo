@@ -10,8 +10,10 @@ The release notes on GitHub are taken from here.
   Your own rules written with `iptables` or `$IPT` must be converted by hand.
 - nftables rules are now checked first and then loaded all together, in one step. A wrong rule no longer passes
   unnoticed: it is skipped and shown with its error (`WRONG RULE SKIPPED`), and all the others are loaded.
-- **IPv6 is now filtered.** Until now Firewallo only had IPv4 rules, so everything was open over IPv6 (SSH on the WAN
-  too). The filter table is now `inet filter` instead of `ip filter`: the same chains and `TCPPORT`/`UDPPORT` apply to
+- **IPv6 is now filtered.** Versions 24.x were IPv4 only by design: they did not filter IPv6, and the README recommended disabling it
+  on the system. With IPv6 disabled, or without a public IPv6 address, nothing was open to the internet. Where IPv6 was left on and the machine could
+  be reached from the internet with it, the services listening on IPv6, such as SSH, were not protected by Firewallo.
+  The filter table is now `inet filter` instead of `ip filter`: the same chains and `TCPPORT`/`UDPPORT` apply to
   both. Rules with an IPv4 address match IPv4 only; for IPv6 use `ip6 saddr`/`ip6 daddr` in the same chain. Your files
   that say `ip filter` keep working. **Your own scripts that run `nft ... ip filter` must use `inet filter`.**
   This also happens on upgrade; `IPV6="no"` in `firewallo.conf` blocks all IPv6. Firewallo does not turn on IPv6 forwarding.

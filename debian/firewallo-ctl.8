@@ -371,7 +371,14 @@ keeps the NAT rules
 .SS Network tools
 .TP
 .B tool
-which tools are installed, which are running
+which tools are installed, which are running. The programs are not installed with firewallo; to have them all:
+.IP
+.EX
+apt install \-\-no\-install\-recommends mtr\-tiny traceroute \e
+    iperf3 bind9\-dnsutils conntrack iputils\-ping
+.EE
+.IP
+If iperf3 asks whether to start as a daemon, answer no.
 .TP
 .BR "tool start" " \fItool\fR ..."
 starts one in the background and prints its id:
