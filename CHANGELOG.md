@@ -41,7 +41,7 @@ The release notes on GitHub are taken from here.
 - **Pings and ICMP can be set zone by zone**, for IPv4 and IPv6, from the new menu `icmp` or with `firewallo-ctl icmp`. For each zone and each type
   (ping, unreachable, time-exceeded, parameter-problem, redirect, timestamp, other) choose `on`, `off` or `rules`, where the rules of the zone decide.
   `firewallo-ctl icmp set wan2fw ping off` stops the answers to pings from the internet, which a rule in `wan2fw` could not do. Nothing changes until you set something.
-  `firewallo-ctl add wan2fw icmp ping from 203.0.113.5` writes a rule by type. What IPv6 and the packet size need always passes.
+  `firewallo-ctl add wan2fw icmp ping from 203.0.113.5` writes a rule by type; the rule wizard offers ICMP too. What IPv6 and the packet size need always passes.
 - Logs in the menu: `live` shows the last 20 lines of the chosen chain and then the new ones; `dnserv` is in the list.
 - **Rules by country**, off until `firewallo-ctl geo on`: `firewallo-ctl geo accept wan2fw from IT tcp dport 22`, `geo block wan2fw from RU,CN`, `!IT` for everybody but
   Italy, also with source and dest addresses. For IPv4 and IPv6. The lists come from [DB-IP](https://db-ip.com) (CC BY 4.0), are downloaded by

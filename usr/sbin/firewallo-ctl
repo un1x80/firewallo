@@ -136,7 +136,7 @@ usage: firewallo-ctl [--json] <command>
   confirm         keep the rules loaded by apply
   rollback        go back to the previous rules now
   save            load the running rules at boot too
-  stop, reset     open the firewall: everything is accepted. stop keeps the NAT
+  stop, reset     open the firewall: everything is accepted. stop keeps the NAT of LANRANGE
   ruleset         running nftables rules
   last-start      output of the last start
   logs [1m|1h|1d|1w] [text]

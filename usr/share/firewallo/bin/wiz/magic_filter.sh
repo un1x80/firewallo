@@ -18,6 +18,7 @@
 #Load library
 source /usr/share/firewallo/lib/wiz.lib
 source /usr/share/firewallo/lib/firewallo.lib
+source /usr/share/firewallo/lib/menu.lib
 
 # Load the translations
 load_translations
@@ -47,19 +48,32 @@ if geo_on && [[ "$CHAIN_SELECTED" == wan2* ]]; then
 fi
 if [ "$GEO_PICK" != "" ]; then ARGS+=(from "geo:$GEO_PICK"); else ask_addr "$SOURCE_ADDR_PROMPT" from; fi
 
-# Menu to choose the protocol (tcp or udp)
+# Menu to choose the protocol, and for ICMP the message: the same types of "firewallo-ctl icmp"
 while true; do
     echo ""
-    echo "$PROTOCOL_PROMPT"
+    echo "${WIZ_PROTOCOL:-Scegli il protocollo:}"
     echo "$TCP_OPTION"
     echo "$UDP_OPTION"
-    read -r -e -p "$CHOICE_PROMPT" protocol_choice || exit 1
+    echo "3) ${WIZ_ICMP:-ICMP (ping e altri messaggi)}"
+    read -r -e -p "${WIZ_PROTOCOL_NUMBER:-Numero (1, 2 o 3):} " protocol_choice || exit 1
     case $protocol_choice in
         1) PROTOCOL="tcp"; break ;;
         2) PROTOCOL="udp"; break ;;
+        3) PROTOCOL="icmp"; break ;;
         *) handle_error "$INVALID_PROTOCOL" ;;
     esac
 done
+if [ "$PROTOCOL" = icmp ]; then
+    TYPES=() ; NAMES=()
+    for t in $ICMP_TYPES; do
+        # "other" needs an address, "timestamp" does not exist in IPv6
+        [ $t != other ] || [[ "${ARGS[1]}" =~ [.:] && "${ARGS[1]}" != geo:* ]] || continue
+        [ $t != timestamp ] || [[ "${ARGS[1]}" != *:* || "${ARGS[1]}" == geo:* ]] || continue
+        TYPES+=($t) ; NAMES+=("$(icmp_type_name $t)")
+    done
+    menu_ask "${WIZ_ICMP_WHICH:-Quale messaggio?}" "${NAMES[@]}" "${WIZ_ICMP_ALL:-Tutti i messaggi ICMP}" || exit 1
+    TYPES+=(any) ; DST_PORT=${TYPES[$((CHOSEN-1))]}
+fi
 
 ask_port() { # question error
     while read -r -e -p "$1" PORT || exit 1; do
@@ -68,15 +82,15 @@ ask_port() { # question error
         echo "$2"
     done
 }
-ask_port "$SRC_PORT_PROMPT" "$INVALID_SPORT"
-[ "$PORT" = any ] || ARGS+=(sport "$PORT")
+[ "$PROTOCOL" = icmp ] || ask_port "$SRC_PORT_PROMPT" "$INVALID_SPORT"
+[ "${PORT:-any}" = any ] || ARGS+=(sport "$PORT")
 
 GEO_PICK=""
 if geo_on && [[ "$CHAIN_SELECTED" == *2wan ]]; then
     geo_ask "${GEO_ASK_TO:-Verso dove va il traffico?}" || exit 1
 fi
 if [ "$GEO_PICK" != "" ]; then ARGS+=(to "geo:$GEO_PICK"); else ask_addr "$DST_ADDR_PROMPT" to; fi
-ask_port "$DST_PORT_PROMPT" "$INVALID_DPORT"; DST_PORT=$PORT
+[ "$PROTOCOL" = icmp ] || { ask_port "$DST_PORT_PROMPT" "$INVALID_DPORT"; DST_PORT=$PORT; }
 
 while true; do
     read -r -e -p "$ACTION_PROMPT" ACTION || exit 1

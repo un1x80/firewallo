@@ -30,8 +30,8 @@ or
 .B ip6 daddr
 to IPv6 only.
 .PP
-Use it on a machine dedicated to being the firewall: starting it deletes all the nftables rules of the machine, those of
-Docker, fail2ban or virtual machines too.
+Use it on a machine dedicated to being the firewall: starting it, stopping it and the boot
+replace all the nftables rules of the machine, those of Docker, fail2ban or virtual machines too.
 .SH MENU
 .TP
 .B conf
@@ -47,7 +47,7 @@ check all the rules, then load them in one step. A wrong rule is shown and skipp
 .B open the firewall:
 all traffic is accepted.
 .B stop
-keeps the NAT rules
+keeps the masquerading of LANRANGE, not the port forwarding
 .TP
 .B saveconf
 save the running rules and load them at boot. Without it nothing is loaded at boot

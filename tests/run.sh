@@ -1406,6 +1406,9 @@ ctl icmp set wan2fw,lan2dmz,wan2dmz,dmz2lan,lan2wan,wan2lan all default > /dev/n
 menu() { ( PATH=$PWD/usr/sbin:$PATH; . usr/share/firewallo/lang/firewallo.lang.it; . usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/firewallo.lib; . usr/share/firewallo/lib/menu.lib; "$@" ) 2>&1; }
 menu icmp <<< $'1\n2\nn\n\n' > menu1; grep ^ICMP_RULES etc/firewallo/firewallo.conf > menu_c1
 n=$(grep -oE '[0-9]+\) Altri' menu1 | head -1 | cut -d')' -f1); menu icmp <<< "$n"$'\n1\n6\n1\nn\n\n\n\n' > menu2; grep ^ICMP_RULES etc/firewallo/firewallo.conf > menu_c2
+wiz() { PATH=$PWD/usr/sbin:$PATH bash usr/share/firewallo/bin/wiz/magic_filter.sh "$1" 2>&1; }
+ctl icmp set wan2fw ping rules > /dev/null; wiz wan2fw <<< $'10.0.2.3\n3\n1\n\nACCEPT\nping_mio\n\n' > wiz1; wiz wan2dmz <<< $'\n3\n7\n\nDROP\ntutto\n\n' > wiz2; wiz wan2lan <<< $'10.0.2.9\n3\n7\n10.0.1.2\nACCEPT\naltri\n\n' > wiz3; wiz lan2dmz <<< $'fd00:1::2\n1\n\n\n443\nACCEPT\nweb\n\n' > wiz4
+tail -qn1 etc/firewallo/filter/{wan2fw,wan2dmz,wan2lan,lan2dmz} > wiz_regole; start; giro g_wiz
 kill $(jobs -p) 2> /dev/null
 A
 ( cd "$C" && sed -i 's/^LANRANGE=.*/LANRANGE=""/' etc/firewallo/firewallo.conf; timeout 100 unshare -rnmp --fork --mount-proc bash prova.sh ) > "$C/out" 2>&1
@@ -1436,6 +1439,11 @@ check "voce sbagliata: saltata e mostrata, le altre valgono" bash -c "grep -q 'w
 check "voce sbagliata: anche in JSON" bash -c "grep -q '\"wrong\":\[\"wan2fw:ping:boh\"\]' '$C/sbagliata.json' && grep -q '\"wrong\":\[\]' '$C/serie.json' && python3 -I -m json.tool '$C/sbagliata.json'"
 check "menù icmp: spegne il ping da internet" bash -c "grep -q 'Internet -> firewall: passa' '$C/menu1' && grep -q 'wan2fw:ping:off' '$C/menu_c1' || { cat '$C/menu1'; false; }"
 check "menù icmp: altri tipi" bash -c "grep -q 'wan2fw:timestamp:on' '$C/menu_c2' || { cat '$C/menu2'; false; }"
+check "wizard: ICMP con il tipo, tutti, altri con indirizzo; TCP come prima" bash -c "[ \"\$(sed -E 's/.*filter ([a-z0-9]+) (.*) log prefix.*counter ([a-z]+).*/\1 \2 \3/' '$C/wiz_regole')\" = 'wan2fw ip saddr 10.0.2.3 icmp type 8 accept
+wan2dmz meta l4proto { 1, 58 } drop
+wan2lan ip saddr 10.0.2.9 ip daddr 10.0.1.2 icmp type != { 0, 3, 5, 8, 11-14 } accept
+lan2dmz ip6 saddr fd00:1::2 tcp dport 443 accept' ] || { cat '$C/wiz_regole' '$C'/wiz[1-4]; false; }"
+g "wizard: la regola sul ping vale davvero" g_wiz "wan_fw3" "1 si"; g "wizard: gli altri restano chiusi" g_wiz "wan_fw|wan_fw6" "2 no"
 check "nessuna regola saltata" bash -c "! grep -q WRONG '$C/start.out' || grep -q boh '$C/start.out'"
 else echo "  (mancano ip o ping: salto le prove ICMP)"; fi
 

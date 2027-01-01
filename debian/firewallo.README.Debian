@@ -3,8 +3,9 @@
 **Firewallo** is a zone-based firewall manager for Debian GNU/Linux, built on nftables, for IPv4 and IPv6.
 This project was born in 2003 for personal use. If you think this is interesting for you, write to me, and you'll make me happy.
 
-**Use it on a machine dedicated to being the firewall.** Each `start` deletes all the nftables rules of the machine and loads its own: on a computer
-that also runs Docker, fail2ban or virtual machines, their rules disappear until those services are restarted.
+**Use it on a machine dedicated to being the firewall.** Firewallo replaces all the nftables rules of the machine, not only its own, on `start`, `stop`, `reset`
+and at boot: on a computer that also runs Docker, fail2ban or virtual machines, their rules disappear until those services are restarted.
+`start` does it in one step, so the firewall is never open while the rules change.
 
 ## First steps
 
@@ -14,6 +15,11 @@ that also runs Docker, fail2ban or virtual machines, their rules disappear until
 4. `start`: loads the rules. Wrong rules are skipped and shown on screen.
 5. `saveconf`: loads the same rules at boot. Without it nothing is loaded at boot.
 
+`stop` and `reset` open the firewall: everything is accepted.
+
+If at boot the saved rules cannot be loaded, the firewall starts from `/etc/firewallo`. If that fails too, it loads emergency rules:
+everything is closed but SSH from the LAN.
+
 ## Files
 
 - `/etc/firewallo`: your configuration, kept by upgrades
@@ -21,6 +27,9 @@ that also runs Docker, fail2ban or virtual machines, their rules disappear until
 - `/var/log/firewallo/status.log`: output of the last start or stop
 
 A port opened without an address (`TCPPORT="22"`) is open for IPv4 and IPv6. `IPV6="no"` in `firewallo.conf` blocks all IPv6.
+
+**IPv4 only for now:** blocking sites and apps (Suricata does not see that traffic in IPv6), NAT, internet lines (SD-WAN), and the addresses in their wizards.
+Rules, ports, countries, pings and ICMP, flood limits and the IPS work for IPv6 too.
 
 After an upgrade from 24.9.x run `start` and `saveconf`: until then IPv6 is not filtered.
 
