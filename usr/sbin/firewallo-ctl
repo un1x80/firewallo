@@ -675,7 +675,11 @@ if [ $# = 0 ] || { [ $# = 1 ] && [ "$1" != set ] ; } ; then
 		done
 		[ "$JSON" = yes ] && printf '}}' || echo
 	done
-	if [ "$JSON" = yes ] ; then echo ']}' ; return 0 ; fi
+	if [ "$JSON" = yes ] ; then
+		printf '],"wrong":[' ; sep=""
+		while IFS= read -r e ; do [ "$e" = "" ] || { printf '%s%s' "$sep" "$(json_str "$e")" ; sep=, ; } ; done < <(icmp_wrong)
+		echo ']}' ; return 0
+	fi
 	echo ; echo "${CTL_ICMP_LEGEND:-on: passa sempre. off: bloccato sempre. rules: decidono le regole della zona. *: cambiato rispetto a quello di serie.}"
 	while IFS= read -r e ; do [ "$e" = "" ] || color_text "red" "${CTL_ICMP_WRONG:-Scritto male in firewallo.conf, non vale:} $e" ; done < <(icmp_wrong)
 	[ $loaded = true ] || color_text "yellow" "${CTL_USE_APPLY:-Per attivare la modifica: firewallo-ctl apply}"

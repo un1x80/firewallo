@@ -1383,8 +1383,8 @@ start; nft list ruleset > serie; giro g_serie; ctl --json icmp > serie.json
 sed -i 's/^UDPPORT=.*/UDPPORT="9"/' etc/firewallo/filter/lan2wan; start
 in_ 1 python3 manda.py 10.0.1.2 10.0.2.2 udp > errore_si; in_ 1 python3 manda.py fd00:1::2 fd00:2::2 udp >> errore_si
 # tutto spento dalla WAN; il ping aperto resta scartato anche a connessione aperta
-in_ 2 ping -i .2 -c 12 -W1 10.0.2.1 > lungo & L=$!; sleep .7
-ctl icmp set wan2fw,lan2dmz ping off > set1; ctl --json icmp > prima.json; start; ctl --json icmp > dopo.json; giro g_off; wait $L; nft list ruleset > r_off
+in_ 2 ping -i .2 -W1 10.0.2.1 > lungo & L=$!; sleep .7
+ctl icmp set wan2fw,lan2dmz ping off > set1; ctl --json icmp > prima.json; start; sleep .3; grep -c 'bytes from' lungo > lungo_n; ctl --json icmp > dopo.json; giro g_off; sleep .5; grep -c 'bytes from' lungo >> lungo_n; kill $L; nft list ruleset > r_off
 # regole: solo chi ha la sua; wan2dmz sempre aperto
 ctl icmp set wan2fw ping rules > /dev/null; ctl icmp set wan2dmz,dmz2lan ping on > /dev/null; ctl --json add wan2fw icmp ping from 10.0.2.3 > add1.json; ctl --json add lan2fw icmp ping > add2.json
 start; giro g_rules; nft list ruleset > r_rules; { echo flush ruleset; cat r_rules; } | nft -c -f - && echo bene > riletto
@@ -1402,7 +1402,7 @@ no add wan2fw icmp 8; no add wan2fw icmp ping sport 3; no add wan2fw icmp other;
 cmp conf_no etc/firewallo/firewallo.conf && echo uguale > intatto
 ctl add lan2wan icmp any from fd00:1::2 drop comment prova > any.out; ctl add lan2wan icmp time-exceeded > te.out; ctl edit lan2wan 2 icmp unreachable from 10.0.1.2 > ed.out; ctl add dmz2lan icmp other from 10.0.3.2 > alt.out; ctl --json list lan2wan > lista.json; start
 ctl icmp set wan2fw,lan2dmz,wan2dmz,dmz2lan,lan2wan,wan2lan all default > /dev/null; ctl icmp set fw2wan all default > /dev/null; grep ^ICMP_RULES etc/firewallo/firewallo.conf > pulito
-: > saltate; sed -i 's/^ICMP_RULES=.*/ICMP_RULES="wan2fw:ping:boh lan2fw:ping:off"/' etc/firewallo/firewallo.conf; start; cp saltate sbagliata; ctl icmp > tabella; giro g_sbagliata
+: > saltate; sed -i 's/^ICMP_RULES=.*/ICMP_RULES="wan2fw:ping:boh lan2fw:ping:off"/' etc/firewallo/firewallo.conf; start; cp saltate sbagliata; ctl icmp > tabella; ctl --json icmp > sbagliata.json; giro g_sbagliata
 menu() { ( PATH=$PWD/usr/sbin:$PATH; . usr/share/firewallo/lang/firewallo.lang.it; . usr/share/firewallo/lib/wiz.lib; . usr/share/firewallo/lib/firewallo.lib; . usr/share/firewallo/lib/menu.lib; "$@" ) 2>&1; }
 menu icmp <<< $'1\n2\nn\n\n' > menu1; grep ^ICMP_RULES etc/firewallo/firewallo.conf > menu_c1
 n=$(grep -oE '[0-9]+\) Altri' menu1 | head -1 | cut -d')' -f1); menu icmp <<< "$n"$'\n1\n6\n1\nn\n\n\n\n' > menu2; grep ^ICMP_RULES etc/firewallo/firewallo.conf > menu_c2
@@ -1418,7 +1418,7 @@ g "di serie: chiusi da WAN a DMZ e da DMZ a LAN" g_serie "wan_dmz|dmz_lan" "2 no
 check "icmp: 24 zone, valori di serie, ping del firewall fissi" json serie.json 'len(z)==24 and d["loaded"] and z["wan2fw"]["ping"]=={"value":"on","default":"on","fixed":False} and z["dmz2lan"]["ping"]["value"]=="rules" and z["fw2wan"]["ping"]["fixed"]'
 g "off: il firewall non risponde a internet, IPv4 e IPv6, né la LAN pinga la DMZ" g_off "wan_fw|wan_fw3|wan_fw6|lan_dmz" "4 no"
 g "off: gli altri ping continuano" g_off "lan_fw|lan_wan|lan_wan6|fw_wan" "4 si"
-check "off: si ferma anche un ping già partito" bash -c "n=\$(grep -c 'bytes from' '$C/lungo'); [ \$n -ge 1 ] && [ \$n -le 9 ]"
+check "off: si ferma anche un ping già partito" bash -c "{ read -r a; read -r b; } < '$C/lungo_n'; [ \$a -ge 1 ] && [ \$a = \$b ] || { cat '$C/lungo_n'; false; }"
 check "icmp: dice se la modifica è attiva" bash -c "grep -q '\"loaded\":false' '$C/prima.json' && grep -q '\"loaded\":true' '$C/dopo.json'"
 check "off: scarti nei log con un limite" grep -q 'limit rate 10/second.*ICMP_DROP' "$C/r_off"
 g "rules: risponde solo a chi ha la regola" g_rules "wan_fw|wan_fw6" "2 no"; g "rules: chi ha la regola passa, on apre la zona" g_rules "wan_fw3|wan_dmz|dmz_lan" "3 si"
@@ -1433,6 +1433,7 @@ check "comandi sbagliati: rifiutati, file intatto" bash -c "[ \"\$(cut -d' ' -f1
 check "add, edit: tipo, indirizzo, commento" json lista.json '[r["text"] for r in d["zones"][0]["rules"]][-2:]==["ip6 saddr fd00:1::2 meta l4proto 58 counter drop comment \"prova\"","ip saddr 10.0.1.2 icmp type 3 counter accept comment \"icmp unreachable\""]'
 check "default: non resta niente in firewallo.conf" grep -qx 'ICMP_RULES=""' "$C/pulito"
 check "voce sbagliata: saltata e mostrata, le altre valgono" bash -c "grep -q 'wan2fw:ping:boh' '$C/sbagliata' && grep -q 'wan2fw:ping:boh' '$C/tabella' && grep -qx 'lan_fw no' '$C/g_sbagliata' && grep -qx 'wan_fw si' '$C/g_sbagliata'"
+check "voce sbagliata: anche in JSON" bash -c "grep -q '\"wrong\":\[\"wan2fw:ping:boh\"\]' '$C/sbagliata.json' && grep -q '\"wrong\":\[\]' '$C/serie.json' && python3 -I -m json.tool '$C/sbagliata.json'"
 check "menù icmp: spegne il ping da internet" bash -c "grep -q 'Internet -> firewall: passa' '$C/menu1' && grep -q 'wan2fw:ping:off' '$C/menu_c1' || { cat '$C/menu1'; false; }"
 check "menù icmp: altri tipi" bash -c "grep -q 'wan2fw:timestamp:on' '$C/menu_c2' || { cat '$C/menu2'; false; }"
 check "nessuna regola saltata" bash -c "! grep -q WRONG '$C/start.out' || grep -q boh '$C/start.out'"
