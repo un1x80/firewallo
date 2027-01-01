@@ -1,0 +1,115 @@
+# shellcheck shell=bash
+#ICMP by zone and type, for IPv4 and IPv6. Loaded by firewallo.lib
+#ICMP_RULES="wan2fw:ping:off lan2wan:timestamp:on" in firewallo.conf: only what differs from icmp_default.
+#	on     always accepted, before the rules of the zone
+#	off    always dropped, before the open connections too
+#	rules  the rules of the zone decide, and what they do not accept is dropped
+#Never offered: what IPv6 needs to find neighbours and router, and the messages on the size of the packets (fragmentation needed,
+#packet too big): without them connections stop halfway. They are always accepted by the chain icmp_good.
+ICMP_TYPES="ping unreachable time-exceeded parameter-problem redirect timestamp other"
+
+icmp_zone_ok () { [[ "$1" =~ ^(lan|wan|dmz|vpns|fw)2(lan|wan|dmz|vpns|fw)$ ]] && [ "$1" != fw2fw ] ; }
+icmp_type_ok () { [[ "$1" != *" "* ]] && [[ " $ICMP_TYPES " == *" $1 "* ]] ; }
+#The pings sent by the firewall cannot be changed: the SD-WAN uses them to know if a line works
+icmp_fixed () { [[ "$1" == fw2* ]] && [ "$2" = ping ] ; } # zone type
+icmp_default () { # zone type
+case "$2:$1" in
+	ping:*2fw|ping:fw2*) echo on ;;
+	ping:wan2*|ping:dmz2lan|ping:dmz2vpns) echo rules ;;
+	ping:*|unreachable:*|time-exceeded:*|parameter-problem:*) echo on ;;
+	*) echo rules ;;
+esac
+}
+icmp_set () { # zone type -> what firewallo.conf says, empty if nothing
+local e v=""
+icmp_fixed "$1" "$2" || for e in $ICMP_RULES ; do [[ ! "$e" =~ ^$1:$2:(on|off|rules)$ ]] || v=${BASH_REMATCH[1]} ; done
+echo "$v"
+}
+icmp_value () { local v ; v=$(icmp_set "$1" "$2") ; [ "$v" != "" ] && echo "$v" || icmp_default "$1" "$2" ; } # zone type -> that, or the default
+#Must it be kept in firewallo.conf, and does it need its own rules? For redirect and other also "rules", their default: conntrack does not know
+#most of them, they are "invalid" and would be dropped before reaching the rules of the zone
+icmp_custom () { [ "$3" != "" ] && { [ "$3" != "$(icmp_default "$1" "$2")" ] || [[ "$2" =~ ^(redirect|other)$ ]] ; } ; } # zone type value
+icmp_match () { # type -> the conditions, one line for IPv4 and one for IPv6
+case "$1" in
+	ping) echo "icmp type 8" ; echo "icmpv6 type 128" ;;
+	unreachable) echo "icmp type 3 icmp code != 4" ; echo "icmpv6 type 1" ;;
+	time-exceeded) echo "icmp type 11" ; echo "icmpv6 type 3" ;;
+	parameter-problem) echo "icmp type 12" ; echo "icmpv6 type 4" ;;
+	redirect) echo "icmp type 5" ; echo "icmpv6 type 137" ;;
+	timestamp) echo "icmp type { 13, 14 }" ;;
+	other) echo "icmp type != { 0, 3, 5, 8, 11-14 }" ; echo "icmpv6 type != { 1-4, 128-137, 143 }" ;;
+esac
+}
+#Conditions of a rule written in a zone: with an address one family, without it both in the same rule.
+#Protocols by number: their names need /etc/protocols, which a minimal system does not have
+icmp_rule () { # type|any ip|ip6|"" -> ICMP_MATCH. Returns 1 if that family does not have it
+local m
+ICMP_MATCH=""
+case "$1:$2" in
+	any:ip) ICMP_MATCH="meta l4proto 1" ;;
+	any:ip6) ICMP_MATCH="meta l4proto 58" ;;
+	any:) ICMP_MATCH="meta l4proto { 1, 58 }" ;;
+	timestamp:ip6) return 1 ;;
+	timestamp:*) ICMP_MATCH=$(icmp_match timestamp) ;;
+	other:) return 1 ;;
+	unreachable:ip) ICMP_MATCH="icmp type 3" ;;
+	*:ip) ICMP_MATCH=$(icmp_match "$1" | head -1) ;;
+	*:ip6) ICMP_MATCH=$(icmp_match "$1" | tail -1) ;;
+	*) m=$(icmp_match "$1" | grep -oE 'type [0-9]+' | tr '\n' ' ') ; set -- $m
+		ICMP_MATCH="meta l4proto . @th,0,8 { 1 . $2, 58 . $4 }" ;;
+esac
+}
+
+#Rules for what was set. "off" goes before the open connections, the rest after them and before the drop of the invalid packets
+icmp_zones () { # off|open INPUT|FORWARD|OUTPUT
+local zone type value from to where match name
+for zone in {lan,wan,dmz,vpns,fw}2{lan,wan,dmz,vpns,fw} ; do
+	icmp_zone_ok "$zone" && [[ " $ICMP_RULES" == *" $zone:"* ]] || continue
+	case "$2:$zone" in INPUT:*2fw|OUTPUT:fw2*) ;; INPUT:*|OUTPUT:*|FORWARD:*2fw|FORWARD:fw2*) continue ;; esac
+	from=$(ips_if "${zone%%2*}") ; to=$(ips_if "${zone#*2}") ; where=""
+	if [[ "$zone" != fw2* ]] ; then [ "$from" != "" ] || continue ; where="iifname { $from } " ; fi
+	if [[ "$zone" != *2fw ]] ; then [ "$to" != "" ] || continue ; where="${where}oifname { $to } " ; fi
+	for type in $ICMP_TYPES ; do
+		value=$(icmp_set "$zone" "$type")
+		icmp_custom "$zone" "$type" "$value" || continue
+		[ "$1:$value" = off:off ] || { [ "$1" = open ] && [ "$value" != off ] ; } || continue
+		#In one word: a chain named alone in a comment would count as used, see togli_catene_vuote
+		name="comment \"ICMP_${zone}_${type}_$value\""
+		while IFS= read -r match ; do
+			case "$value" in
+				on)	$NFT "add rule inet filter $2 $where$match $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
+					$NFT "add rule inet filter $2 $where$match counter accept $name" ;;
+				rules) $NFT "add rule inet filter $2 $where$match counter jump $zone" ;;&
+				off|rules) $NFT "add rule inet filter $2 $where$match $LOG_LIMIT log prefix \"ICMP_DROP : \" flags all"
+					$NFT "add rule inet filter $2 $where$match counter drop $name" ;;
+			esac
+		done < <(icmp_match "$type")
+	done
+done
+}
+icmp_wrong () { # the entries of ICMP_RULES that say nothing, one for each line
+local e r
+for e in $ICMP_RULES ; do
+	r=${e#*:}
+	[[ "$e" == *:*:* ]] && icmp_zone_ok "${e%%:*}" && icmp_type_ok "${r%%:*}" && [[ "${r#*:}" =~ ^(on|off|rules)$ ]] && ! icmp_fixed "${e%%:*}" "${r%%:*}" || echo "$e"
+done
+}
+#What the running firewall does that is not the default: zone:type:value. It can differ from the file until apply
+icmp_loaded () {
+local c
+for c in INPUT FORWARD OUTPUT ; do $NFT list chain inet filter $c 2>/dev/null ; done |
+	sed -nE 's/.*comment "ICMP_([a-z]+2[a-z]+)_([a-z-]+)_(on|off|rules)".*/\1:\2:\3/p' | sort -u
+}
+#What should be loaded: the same form as icmp_loaded. A zone without interfaces has no rules
+icmp_wanted () {
+local zone type value
+for zone in {lan,wan,dmz,vpns,fw}2{lan,wan,dmz,vpns,fw} ; do
+	icmp_zone_ok "$zone" && [[ " $ICMP_RULES" == *" $zone:"* ]] || continue
+	[[ "$zone" == fw2* ]] || [ "$(ips_if "${zone%%2*}")" != "" ] || continue
+	[[ "$zone" == *2fw ]] || [ "$(ips_if "${zone#*2}")" != "" ] || continue
+	for type in $ICMP_TYPES ; do
+		value=$(icmp_set "$zone" "$type")
+		! icmp_custom "$zone" "$type" "$value" || echo "$zone:$type:$value"
+	done
+done | sort -u
+}

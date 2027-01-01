@@ -550,6 +550,7 @@ else return 1 ; fi
 }
 
 source "$(dirname "${BASH_SOURCE[0]}")/ips.lib"
+source "$(dirname "${BASH_SOURCE[0]}")/icmp.lib"
 source "$(dirname "${BASH_SOURCE[0]}")/route.lib"
 source "$(dirname "${BASH_SOURCE[0]}")/sdwan.lib"
 source "$(dirname "${BASH_SOURCE[0]}")/sites.lib"

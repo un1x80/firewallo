@@ -439,9 +439,17 @@ $NFT "add rule inet filter OUTPUT oifname $wanifs ip6 daddr ff02::1:2 udp sport 
 done
 
 
+#ICMP by zone, see icmp.lib: what is off comes before everything else, the open connections too
+for CAT in $(icmp_wrong) ; do
+	echo "WRONG RULE SKIPPED: ICMP_RULES=\"$CAT\"" >&2
+	echo "    Error: use zone:type:on|off|rules, for example wan2fw:ping:off" >&2
+done
+for CAT in INPUT FORWARD OUTPUT ; do icmp_zones off $CAT ; done
+
 #FILTER CHAINS ATTRIBUTION IN FORWARD
 #$NFT "add rule inet filter FORWARD counter jump dpi"			###
 $NFT "add rule inet filter FORWARD counter jump stato"		###
+icmp_zones open FORWARD
 #Packets that belong to no connection
 $NFT "add rule inet filter FORWARD ct state invalid $LOG_LIMIT log prefix \"INVALID_DROP : \" flags all"
 $NFT "add rule inet filter FORWARD ct state invalid counter drop"
@@ -511,6 +519,7 @@ $NFT "add rule inet filter FORWARD iifname \"lo\" log prefix \"ACCEPTED FORWARD 
 
 #FILTER CHAINS ATTRIBUTION IN INPUT
     $NFT "add rule inet filter INPUT 	counter jump stato"
+    icmp_zones open INPUT
     $NFT "add rule inet filter INPUT ct state invalid $LOG_LIMIT log prefix \"INVALID_DROP : \" flags all"
     $NFT "add rule inet filter INPUT ct state invalid counter drop"
     for i in ${LANIF[*]} ${DMZIF[*]} $VPNIF ; do
@@ -531,6 +540,7 @@ $NFT "add rule inet filter FORWARD iifname \"lo\" log prefix \"ACCEPTED FORWARD 
     done
     #FILTER CHAINS ATTRIBUTION IN INPUT
     $NFT "add rule inet filter OUTPUT counter jump stato"
+    icmp_zones open OUTPUT
     $NFT "add rule inet filter OUTPUT counter jump dnserv"
     $NFT "add rule inet filter OUTPUT counter jump icmp_good"
     $NFT "add rule inet filter OUTPUT counter jump ping_good"
