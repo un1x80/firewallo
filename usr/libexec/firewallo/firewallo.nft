@@ -20,6 +20,8 @@ DIRCONF="/etc/firewallo"
 DIRBIN="/usr/share/firewallo/bin"
 DIRLIB="/usr/share/firewallo/lib"
 source $DIRCONF/firewallo.conf
+#Without the texts of the chosen language the warnings come out in Italian
+[ -f "/usr/share/firewallo/lang/firewallo.lang.$LANG" ] && source "/usr/share/firewallo/lang/firewallo.lang.$LANG"
 source $DIRLIB/firewallo.lib
 
 #Declare the arrays of the interfaces

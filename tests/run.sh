@@ -44,7 +44,7 @@ load() { # caso backend
 }
 
 prepare default; prepare debug; set_conf debug DEBUG yes
-prepare baddns; set_conf baddns DNS2 bad.dns
+prepare baddns; set_conf baddns DNS2 bad.dns; prepare inglese; set_conf inglese LANG en; set_conf inglese LANIF nonce0
 # vars: regole scritte a mano con le variabili di firewallo.conf, poi salvataggio per il boot
 prepare vars
 printf '\n$NFT "add rule ip filter lan2fw ip saddr 10.9.9.9 tcp dport 443 counter accept comment \\"ESPLICITA\\""\n' >> "$W/vars/etc/firewallo/filter/lan2fw"
@@ -227,7 +227,7 @@ bash usr/libexec/firewallo/firewallo.nft start > /dev/null 2>&1; sleep 0.5; kill
 usr/sbin/firewallo-ctl list lan2fw > elenco
 A
 load sbin nft &
-load default nft & load debug nft & load baddns nft & load vars nft & load atomico nft &
+load default nft & load debug nft & load baddns nft & load inglese nft & load vars nft & load atomico nft &
 wait
 
 loaded() { # caso: policy DROP e SSH dalla LAN presenti
@@ -240,6 +240,7 @@ check "nessun errore all'avvio" hasnt 'configuration errors' "$W/default/out"
 check "niente log di stato con DEBUG=no" hasnt 'ACCEPT state' "$W/default/rules"
 check "log di stato con DEBUG=yes" grep -q 'ACCEPT state' "$W/debug/rules"
 check "DNS non valido: avviso" grep -q 'Invalid DNS address bad.dns' "$W/baddns/out"
+check "avvio: avvisi nella lingua scelta" bash -c "grep -q 'interfaces that do not exist.*nonce0' '$W/inglese/out' && ! grep -q 'interfacce' '$W/inglese/out'"
 check "DNS non valido: SSH dalla LAN resta aperto" loaded baddns
 check "il limite DNS vale per i log, non per le richieste" bash -c "grep -qE 'ip daddr 8.8.8.8 udp dport 53 counter.*accept' '$W/default/rules' && ! grep 'limit rate' '$W/default/rules' | grep -q accept"
 check "nessuna regola accetta dalla porta 53 dei DNS" bash -c "! grep -v 127.0.0.1 '$W/default/rules' | grep -E 'sport (53|domain) '"

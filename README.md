@@ -160,7 +160,7 @@ firewallo-ctl version diff 7      # what changed since version 7
 firewallo-ctl version restore 7   # put its files back, then apply
 ```
 
-All the options are in `man firewallo-ctl`.
+All the options are in `man firewallo-ctl`. A practical guide in Italian: [docs/firewallo-ctl.it.md](docs/firewallo-ctl.it.md).
 
 ### Network tools
 
