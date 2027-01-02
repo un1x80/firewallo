@@ -61,9 +61,15 @@ The same words can be used in
 before the action
 .TP
 .BR add " \fIzone\fR " icmp " \fItype\fR|" any " [" from " \fIaddress\fR] [" to " \fIaddress\fR] ..."
-write a rule for ICMP. Without an address it is for IPv4 and IPv6. It counts only for the types that
-.B icmp
-shows as rules
+write a rule for ICMP. Without an address it is for IPv4 and IPv6.
+.I type
+is ping, unreachable, time\-exceeded, parameter\-problem, redirect, timestamp (IPv4 only) or other (with an address). For example
+.B firewallo\-ctl add wan2fw icmp ping drop
+stops the answers to pings from the internet.
+.IP
+For ICMP the rules of the zone, also those without a protocol, come before the defaults: pings are open except from the WAN to the inside and
+from the DMZ to the LAN and the VPN, errors are open, the rest is closed. No rule stops the messages that IPv6 needs on the local
+network, those about the size of the packets, the errors about connections already open and the pings sent by the firewall
 .TP
 .BR add " \fIzone\fR " rule " \fItext\fR"
 write any nftables rule, for example
@@ -260,28 +266,6 @@ after 5 good ones. Connections stay on their line; when it fails they are closed
 The answers to connections from the internet leave from the line they came in. Networks with their own route (LAN, VPN, static routes) are
 not touched. Only IPv4. It needs conntrack and iputils-ping. The lines are in /etc/firewallo/route/lines, with profiles and rules beside it, the changes in
 journalctl -u firewallo-sdwan. The NAT is separate: LANRANGE already has it on every WAN interface, for other networks add it with nat masquerade
-.SS Ping and ICMP
-Pings and the other ICMP messages, for each zone, in IPv4 and IPv6. All of these need apply.
-.TP
-.BR icmp " [\fIzone\fR]"
-what happens to each type. An asterisk marks what differs from the default
-.TP
-.BR "icmp set" " \fIzone\fR,... \fItype\fR,... | " all " " on " | " off " | " rules " | " default
-.I type
-is ping, unreachable, time\-exceeded, parameter\-problem, redirect, timestamp or other.
-.B on
-always accepts it, before the rules of the zone.
-.B off
-always drops it, also when it is about a connection already open.
-.B rules
-accepts only what the rules of the zone accept; errors about connections already open still pass. For example
-.B firewallo\-ctl icmp set wan2fw ping off
-stops the answers to pings from the internet.
-.IP
-The messages that IPv6 needs to work on the local network and those about the size of the packets always pass: without them connections
-stop halfway. The firewall can always send pings, which check the internet lines. Dropped messages are
-.B ICMP_DROP
-in the logs
 .SS Flood limits
 Limits for the traffic that comes from the WAN, off until they are set. They also count pings and connections already open,
 not the replies to connections opened from the inside.

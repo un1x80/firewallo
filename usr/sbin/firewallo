@@ -27,7 +27,7 @@ source $DIRLIB/wiz.lib
 source $DIRLIB/filter.lib
 #Last one: the other two read firewallo.conf again, and LOGF would go back to the path used before 27.1
 source $DIRLIB/firewallo.lib
-#geoip, sdwan, ips and icmp menus
+#geoip, sdwan and ips menus
 source $DIRLIB/menu.lib
 
 #Editor: the one chosen by the user (VISUAL or EDITOR), otherwise that of the system (update-alternatives --config editor)
@@ -516,7 +516,7 @@ sites_status
 ips_status
 
 #Options of the menu
-MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions geoip sdwan ips icmp exit"
+MENU="networking sysctl conf filter nat mangle start stop restart reset route networkdpi-experimental status rulesview saveconf logs export_conf restore_conf versions geoip sdwan ips exit"
 select opt in $MENU ; do 
 	if [ "$opt" = "networking" ] ; then
 		networking ;  main
@@ -546,8 +546,6 @@ select opt in $MENU ; do
         sdwan ; main
 	elif [ "$opt" = "ips" ] ; then
         ips ; main
-	elif [ "$opt" = "icmp" ] ; then
-        icmp ; main
 	elif [ "$opt" = "status" ] ; then
         status ; main
 	elif [ "$opt" = "rulesview" ] ; then

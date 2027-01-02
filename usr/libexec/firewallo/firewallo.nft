@@ -293,7 +293,7 @@ BEGIN { n = split(catene, c, /[ \t\n]+/) ; for (i = 1 ; i <= n ; i++) zona[c[i]]
 {
 	nome = ""
 	if ($0 ~ /^add chain inet filter [a-z0-9_]+$/ ||
-	    $0 ~ /^add rule inet filter (INPUT|FORWARD|OUTPUT)[ \t]+(iifname [^ \t]+[ \t]+)?(oifname [^ \t]+[ \t]+)?counter jump[ \t]+[a-z0-9_]+$/) nome = $NF
+	    $0 ~ /^add rule inet filter (INPUT|FORWARD|OUTPUT)[ \t]+(iifname [^ \t]+[ \t]+)?(oifname [^ \t]+[ \t]+)?(meta l4proto [{] 1, 58 [}] )?counter jump[ \t]+[a-z0-9_]+$/) nome = $NF
 }
 #First pass: note the names used by the other lines
 NR == FNR { if (nome == "") { n = split($0, p, /[^A-Za-z0-9_]+/) ; for (i = 1 ; i <= n ; i++) usata[p[i]] = 1 } ; next }
@@ -327,7 +327,7 @@ if [ "$IPV6" = "no" ] ; then
 	done
 fi
 
-CHAINS="icmp_good ping_good tcp_flags stato dnserv 	    \
+CHAINS="icmp_need icmp_good ping_good tcp_flags stato dnserv 	    \
 lan2wan lan2dmz lan2lan lan2vpns lan2fw 	    \
 wan2wan wan2dmz wan2lan wan2vpns wan2fw 	    \
 dmz2wan dmz2dmz dmz2lan dmz2vpns dmz2fw 	    \
@@ -425,9 +425,12 @@ $NFT "add rule inet filter ping_good icmp type echo-reply $LOG_LIMIT log prefix 
 $NFT "add rule inet filter ping_good icmp type echo-reply counter accept"
 #limit rate 90/minute burst 5 packets counter accept
 
-#IPv6 does not work without these: errors, MTU, and the messages used to find neighbours and router (only from the same network, hoplimit 255)
-$NFT "add rule inet filter icmp_good icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } ip6 hoplimit 255 counter accept"
-$NFT "add rule inet filter icmp_good icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr { ::, fe80::/10 } counter accept"
+#Before the rules of the zones, so that none can close them: IPv6 does not work without the messages used to find neighbours and router
+#(only from the same network, hoplimit 255), and connections stop halfway without those on the size of the packets
+$NFT "add rule inet filter icmp_need icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } ip6 hoplimit 255 counter accept"
+$NFT "add rule inet filter icmp_need icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr { ::, fe80::/10 } counter accept"
+$NFT "add rule inet filter icmp_need icmp type 3 icmp code 4 ct state != invalid counter accept"
+$NFT "add rule inet filter icmp_need icmpv6 type packet-too-big ct state != invalid counter accept"
 $NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
 $NFT "add rule inet filter ping_good icmpv6 type { echo-request, echo-reply } $LOG_LIMIT log prefix \"ACCEPT icmp_good :\""
 $NFT "add rule inet filter icmp_good icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } counter accept"
@@ -439,17 +442,12 @@ $NFT "add rule inet filter OUTPUT oifname $wanifs ip6 daddr ff02::1:2 udp sport 
 done
 
 
-#ICMP by zone, see icmp.lib: what is off comes before everything else, the open connections too
-for CAT in $(icmp_wrong) ; do
-	echo "WRONG RULE SKIPPED: ICMP_RULES=\"$CAT\"" >&2
-	echo "    Error: use zone:type:on|off|rules, for example wan2fw:ping:off" >&2
-done
-for CAT in INPUT FORWARD OUTPUT ; do icmp_zones off $CAT ; done
-
 #FILTER CHAINS ATTRIBUTION IN FORWARD
 #$NFT "add rule inet filter FORWARD counter jump dpi"			###
 $NFT "add rule inet filter FORWARD counter jump stato"		###
-icmp_zones open FORWARD
+#ICMP: first what is always needed, then the rules of the zone, then the defaults (ping_good and icmp_good)
+$NFT "add rule inet filter FORWARD counter jump icmp_need"
+icmp_jumps FORWARD
 #Packets that belong to no connection
 $NFT "add rule inet filter FORWARD ct state invalid $LOG_LIMIT log prefix \"INVALID_DROP : \" flags all"
 $NFT "add rule inet filter FORWARD ct state invalid counter drop"
@@ -519,7 +517,8 @@ $NFT "add rule inet filter FORWARD iifname \"lo\" log prefix \"ACCEPTED FORWARD 
 
 #FILTER CHAINS ATTRIBUTION IN INPUT
     $NFT "add rule inet filter INPUT 	counter jump stato"
-    icmp_zones open INPUT
+    $NFT "add rule inet filter INPUT 	counter jump icmp_need"
+    icmp_jumps INPUT
     $NFT "add rule inet filter INPUT ct state invalid $LOG_LIMIT log prefix \"INVALID_DROP : \" flags all"
     $NFT "add rule inet filter INPUT ct state invalid counter drop"
     for i in ${LANIF[*]} ${DMZIF[*]} $VPNIF ; do
@@ -540,10 +539,12 @@ $NFT "add rule inet filter FORWARD iifname \"lo\" log prefix \"ACCEPTED FORWARD 
     done
     #FILTER CHAINS ATTRIBUTION IN INPUT
     $NFT "add rule inet filter OUTPUT counter jump stato"
-    icmp_zones open OUTPUT
+    $NFT "add rule inet filter OUTPUT counter jump icmp_need"
+    #The pings of the firewall come before the rules: the SD-WAN uses them to know if a line works
+    $NFT "add rule inet filter OUTPUT counter jump ping_good"
+    icmp_jumps OUTPUT
     $NFT "add rule inet filter OUTPUT counter jump dnserv"
     $NFT "add rule inet filter OUTPUT counter jump icmp_good"
-    $NFT "add rule inet filter OUTPUT counter jump ping_good"
     $NFT "add rule inet filter OUTPUT counter jump tcp_flags"
     $NFT "add rule inet filter OUTPUT oifname \"lo\" log prefix \"ACCEPTED OUTPUT localhost : \" counter accept"
     for dmzifs in ${DMZIF[*]} ; do

@@ -37,11 +37,11 @@ The release notes on GitHub are taken from here.
   interfaces that are in no zone. **If the DMZ uses a DNS server in the LAN, open port 53 in `dmz2lan`** (`TCPPORT` and `UDPPORT`).
 - Pings through the firewall follow the zones: from the LAN and the VPN they go everywhere, from the DMZ only to the WAN and the DMZ.
   **From the DMZ to the LAN or the VPN, and from the WAN inwards, they are closed unless a rule opens them**, for example
-  `firewallo-ctl add dmz2lan rule "icmp type echo-request accept"`. Pings to the firewall itself and ICMP errors work as before.
-- **Pings and ICMP can be set zone by zone**, for IPv4 and IPv6, from the new menu `icmp` or with `firewallo-ctl icmp`. For each zone and each type
-  (ping, unreachable, time-exceeded, parameter-problem, redirect, timestamp, other) choose `on`, `off` or `rules`, where the rules of the zone decide.
-  `firewallo-ctl icmp set wan2fw ping off` stops the answers to pings from the internet, which a rule in `wan2fw` could not do. Nothing changes until you set something.
-  `firewallo-ctl add wan2fw icmp ping from 203.0.113.5` writes a rule by type; the rule wizard offers ICMP too. What IPv6 and the packet size need always passes.
+  `firewallo-ctl add dmz2lan icmp ping`. Pings to the firewall itself and ICMP errors work as before.
+- **For pings and ICMP the rules of the zone now come first**, IPv4 and IPv6; what no rule mentions works as before. `firewallo-ctl add wan2fw icmp ping drop`
+  stops the answers to pings from the internet, which a rule in `wan2fw` could not do. Types: ping, unreachable, time-exceeded, parameter-problem, redirect,
+  timestamp, other, any; the rule wizard offers them too. What IPv6 and the packet size need, and the pings sent by the firewall, always pass.
+  **On upgrade: a rule without a protocol now counts for ICMP too.** If a zone ends with "drop everything", its pings stop: add `icmp ping accept` before it.
 - Logs in the menu: `live` shows the last 20 lines of the chosen chain and then the new ones; `dnserv` is in the list.
 - **Rules by country**, off until `firewallo-ctl geo on`: `firewallo-ctl geo accept wan2fw from IT tcp dport 22`, `geo block wan2fw from RU,CN`, `!IT` for everybody but
   Italy, also with source and dest addresses. For IPv4 and IPv6. The lists come from [DB-IP](https://db-ip.com) (CC BY 4.0), are downloaded by

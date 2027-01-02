@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-#menu.lib: GeoIP, SD-WAN, IPS and ICMP menus. They only ask questions: firewallo-ctl checks and writes, the same as Firewebbo.
+#menu.lib: GeoIP, SD-WAN and IPS menus. They only ask questions: firewallo-ctl checks and writes, the same as Firewebbo.
 #The texts (MN_...) are in the language files.
 
 # ---------- Questions ----------
@@ -352,56 +352,10 @@ while : ; do
 done
 }
 
-# ---------- ICMP ----------
-icmp_state () { # on|off|rules -> in words
-case "$1" in on) echo "$MN_ICMP_S_ON" ;; off) echo "$MN_ICMP_S_OFF" ;; *) echo "$MN_ICMP_S_RULES" ;; esac
-}
+# ---------- ICMP, for the wizard of the rules ----------
 icmp_type_name () {
 case "$1" in
 	ping) echo "$MN_ICMP_T_PING" ;; unreachable) echo "$MN_ICMP_T_UNREACH" ;; time-exceeded) echo "$MN_ICMP_T_TIME" ;;
 	parameter-problem) echo "$MN_ICMP_T_PARAM" ;; redirect) echo "$MN_ICMP_T_REDIR" ;; timestamp) echo "$MN_ICMP_T_STAMP" ;; *) echo "$MN_ICMP_T_OTHER" ;;
 esac
-}
-icmp_pick_state () { # zone type question
-menu_ask "$3 $(icmp_state "$(icmp_value "$1" "$2")")" "$MN_ICMP_S_ON" "$MN_ICMP_S_OFF" "$MN_ICMP_S_RULES" || return 0
-case $CHOSEN in 1) set -- "$1" "$2" on ;; 2) set -- "$1" "$2" off ;; 3) set -- "$1" "$2" rules ;; esac
-menu_ctl icmp set "$1" "$2" "$3" || return 1
-[ "$3" != rules ] || echo "$MN_ICMP_RULES_NOTE firewallo-ctl add $1 icmp $2 from ..."
-[ "$3" != off ] || [[ ! "$2" =~ ^(unreachable|time-exceeded|parameter-problem)$ ]] || color_text "yellow" "$CTL_ICMP_ERRORS"
-menu_apply
-}
-icmp_reload () { ICMP_RULES="" ; source $DIRCONF/firewallo.conf ; NEED="" ; }
-icmp_zone_menu () { # zone
-local type types items
-while : ; do
-	icmp_reload ; types=() ; items=()
-	for type in $ICMP_TYPES ; do
-		! icmp_fixed "$1" $type || continue
-		types+=($type) ; items+=("$(icmp_type_name $type): $(icmp_state "$(icmp_value "$1" $type)")")
-	done
-	menu_ask "$(menu_dir "$1")" "${items[@]}" "$MN_BACK" || return 0
-	[ $CHOSEN -le ${#types[@]} ] || return 0
-	type=${types[$((CHOSEN-1))]} ; icmp_pick_state "$1" "$type" "$(icmp_type_name "$type"), $MN_ICMP_NOW"
-done
-}
-icmp () {
-local NEED CHOSEN REPLY zone zones items
-while : ; do
-	icmp_reload ; zones=() ; items=() ; echo
-	color_text "blue" "$MN_ICMP_TITLE" ; echo "$MN_ICMP_WHAT"
-	[ "$(icmp_wanted)" = "$(icmp_loaded)" ] || ! fw_running || color_text "yellow" "$MN_NOT_LOADED"
-	for zone in {wan,lan,dmz,vpns}2{fw,lan,dmz,vpns,wan} ; do
-		#Only the zones with interfaces
-		[ "$(ips_if "${zone%%2*}")" != "" ] && { [[ "$zone" == *2fw ]] || [ "$(ips_if "${zone#*2}")" != "" ] ; } || continue
-		zones+=("$zone") ; items+=("$(menu_dir "$zone"): $(icmp_state "$(icmp_value "$zone" ping)")")
-	done
-	menu_ask "$MN_ICMP_PING" "${items[@]}" "$MN_ICMP_MORE" "$MN_BACK" || return 0
-	if [ $CHOSEN -le ${#zones[@]} ] ; then
-		zone=${zones[$((CHOSEN-1))]} ; icmp_pick_state "$zone" ping "Ping $(menu_dir "$zone"), $MN_ICMP_NOW"
-	elif [ $CHOSEN = $((${#zones[@]}+1)) ] ; then
-		for zone in {lan,wan,dmz,vpns} ; do [ "$(ips_if $zone)" = "" ] || zones+=("fw2$zone") ; done
-		items=() ; for zone in "${zones[@]}" ; do items+=("$(menu_dir "$zone")") ; done
-		menu_ask "$MN_ICMP_WHICH" "${items[@]}" && icmp_zone_menu "${zones[$((CHOSEN-1))]}"
-	else return 0 ; fi
-done
 }

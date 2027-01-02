@@ -40,8 +40,9 @@ Firewallo does not turn on IPv6 forwarding: set it yourself if the firewall has 
 
 📌All DNS traffic (tcp/udp port 53) is allowed only to the root servers and to the DNS servers explicitly defined in the configuration file.
 Any other DNS requests to unspecified servers are blocked by default.
-Pings from the DMZ to the LAN and the VPN, and from the WAN to the inside, are closed unless you open them in the zone file.
-The firewall answers to pings from the internet: `firewallo-ctl icmp set wan2fw ping off` stops it. Pings and the other ICMP messages can be set zone by zone (menu `icmp`).
+Pings from the DMZ to the LAN and the VPN, and from the WAN to the inside, are closed unless a rule of the zone opens them. The others are open, also from the internet to the firewall.
+For ICMP the rules of the zone come before these defaults: `firewallo-ctl add wan2fw icmp ping drop` stops the answers to pings from the internet.
+This includes the rules without a protocol: "drop everything from 10.0.0.5" stops its pings too.
 DNS is never accepted from the WAN. A DNS server in the LAN is reachable from the DMZ only if you open port 53 in `dmz2lan`.
 
 📌The following ports are allowed from LAN to WAN:
@@ -131,9 +132,8 @@ firewallo-ctl del lan2wan 3
 firewallo-ctl add lan2wan rule "udp length 100 drop"            # any nftables rule
 firewallo-ctl add lan2wan tcp 443 from 10.0.0.5 ips on sdwan backup   # checked by the IPS, on that internet line
 firewallo-ctl port add lan2fw tcp 8443
-firewallo-ctl icmp                                       # pings and other ICMP messages, zone by zone
-firewallo-ctl icmp set wan2fw ping off                   # on, off, or rules: only who has a rule, e.g.
-firewallo-ctl add wan2fw icmp ping from 203.0.113.5      # with "icmp set wan2fw ping rules"
+firewallo-ctl add wan2fw icmp ping from 203.0.113.5      # this address can ping the firewall...
+firewallo-ctl add wan2fw icmp ping drop                  # ...and nobody else from the internet
 firewallo-ctl nat dnat ppp0 tcp 443 10.40.40.10 comment "web"
 firewallo-ctl dos set syn-src=50/100 icmp-src=20         # flood limits from the WAN, off by default
 firewallo-ctl dos                                        # limits and dropped packets; before using "dst" limits read man firewallo-ctl
